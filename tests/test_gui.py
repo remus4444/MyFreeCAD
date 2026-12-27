@@ -616,6 +616,19 @@ class OneFile(GuiBase):
         Gui.Selection.addSelection(self.asm.Document.Name, self.asm.Name, "BearingLink.")
         self.assertEqual(entries(), ["InContext_Edit", "InContext_Exit"])
 
+    def test_colors_can_be_switched_off(self):
+        view = App.ParamGet("User parameter:BaseApp/Preferences/View")
+        before = view.GetUnsigned("EditedEdgeColor", 0)
+        self.in_sketch()
+        ours = view.GetUnsigned("EditedEdgeColor", 0)
+        self.assertNotEqual(ours, before)
+        menu_ = toolbar._toolbar.buttons["InContext_Edit"].menu()
+        choice = next(a for a in menu_.actions() if a.text() == "Blue and black lines")
+        choice.trigger()
+        self.assertEqual(view.GetUnsigned("EditedEdgeColor", 0), before)
+        choice.trigger()
+        self.assertEqual(view.GetUnsigned("EditedEdgeColor", 0), ours)
+
     def test_transparency_choice(self):
         self.edit()
         node = session.current.faded[0][1]
