@@ -71,7 +71,10 @@ def _follow():
     _busy = True
     try:
         for name in undone & set(App.listDocuments()):
-            core.mark_outdated(App.getDocument(name))
+            doc = App.getDocument(name)
+            if core.mark_old_shapes(doc):
+                doc.recompute()
+            core.mark_outdated(doc)
         done = set()  # once each is enough, and cannot go on forever
         while changed:  # a part that follows can have followers itself
             doc = App.listDocuments().get(changed.pop(0))

@@ -243,6 +243,32 @@ class FreezeAndBreak(Base):
             core.freeze(ref)
 
 
+    def test_undo_restores_a_broken_link(self):
+        for folder in (None, self.folder):
+            for frozen in (False, True):
+                with self.subTest(folder=folder, frozen=frozen):
+                    asm, target, source = parts.arm(folder)
+                    doc = target.Document
+                    doc.UndoMode = 1
+                    ref, seat = self.reference(asm, target, source)
+                    core.freeze(ref, frozen)
+                    with core.transaction("Break", doc):
+                        core.break_link(ref)
+                    self.assertEqual(core.state(ref), core.BROKEN)
+                    self.assertEqual(circle(seat), (5, 3, 16))
+                    doc.undo()
+                    self.assertEqual(core.source_of(ref), source)
+                    doc.redo()
+                    self.assertEqual(core.state(ref), core.BROKEN)
+                    doc.undo()
+                    core.freeze(ref, False)
+                    parts.set_od(source, 35)
+                    recompute_all()
+                    self.assertEqual(circle(seat), (5, 3, 17.5))
+                    for name in list(App.listDocuments()):
+                        App.closeDocument(name)
+
+
 class SolverResidue(Base):
     """FreeCAD's joint solver leaves parts a hair off."""
 
@@ -437,6 +463,46 @@ class Trouble(Base):
                 self.assertEqual(circle(seat), (5, 3, 16))
             for name in list(App.listDocuments()):
                 App.closeDocument(name)
+
+
+class OldShapes(Base):
+    """Finding references that missed a change must not raise false alarms:
+    each one recomputes a file and marks it as changed."""
+
+    def sources(self, doc):
+        import Part
+
+        def feature(name, shape):
+            obj = doc.addObject("Part::Feature", name)
+            obj.Shape = shape
+            return obj
+
+        yield feature("Sphere", Part.makeSphere(5))
+        yield feature("Cone", Part.makeCone(5, 0, 8))
+        yield feature("Torus", Part.makeTorus(9, 2))
+        boxes = [Part.makeBox(4, 4, 4, Vector(x, 0, 0)) for x in (0, 9, 30)]
+        yield feature("Several", Part.makeCompound(boxes))
+        yield feature("Turned", boxes[1].rotated(Vector(), Vector(1, 2, 3), 33))
+        body = parts.bearing(doc)
+        body.Placement = Placement(Vector(3, 4, 5), Rotation(20, 30, 40))
+        yield body
+        crossing = parts.triangle(doc.addObject("PartDesign::Body", "Lines"))
+        crossing.addGeometry([
+            Part.LineSegment(Vector(-10, 5, 0), Vector(120, 9, 0)),
+            Part.Circle(Vector(40, 5, 0), Vector(0, 0, 1), 20)])
+        yield crossing
+
+    def test_no_false_alarms(self):
+        doc = App.newDocument("Shapes")
+        target = parts.housing(doc)
+        for source in self.sources(doc):
+            with self.subTest(source.Name):
+                doc.recompute()
+                ref = target.newObject("PartDesign::SubShapeBinder", "Ref")
+                ref.Relative = ref.MakeFace = False
+                ref.Support = [(source, ("",))]
+                doc.recompute()
+                self.assertFalse(core._missed_a_change(ref))
 
 
 class SketchSources(Base):

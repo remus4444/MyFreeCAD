@@ -343,6 +343,38 @@ class OneFile(GuiBase):
         settle(300)
         self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
 
+    def test_undo_of_a_freeze_catches_up_with_the_size(self):
+        ref = self.convert_edge()
+        session.leave()
+        doc = self.box.Document
+        with core.transaction("Freeze", doc):
+            core.freeze(ref)
+        parts.set_od(self.ring, 36)
+        self.ring.Document.recompute()
+        settle(200)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 16, 5)
+        doc.undo()
+        settle(200)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 18, 5)
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+
+    def test_undo_of_an_update_keeps_the_new_size(self):
+        ref = self.convert_edge()
+        session.leave()
+        doc = self.box.Document
+        self.asm.Document.BearingLink.Placement = parts.HOUSING_AT.multiply(
+            Placement(Vector(-4, 1, 15), Rotation()))
+        commands.update([ref])
+        parts.set_od(self.ring, 36)
+        self.ring.Document.recompute()
+        settle(200)
+        doc.undo()
+        settle(200)
+        circle = self.seat.ExternalGeo[2]
+        self.assertAlmostEqual(circle.Center.x, 5, 5)
+        self.assertAlmostEqual(circle.Radius, 18, 5)
+        self.assertEqual(core.state(ref), core.MOVED)
+
     # --- dimensions to other parts
 
     def on_box(self, x, y, z=15):

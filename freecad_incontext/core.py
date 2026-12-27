@@ -332,6 +332,22 @@ def _looks_like_source(ref, source):
     return same()
 
 
+def _missed_a_change(ref):
+    source = source_of(ref)
+    return bool(
+        source and ref.BindMode == "Synchronized" and not source.Shape.isNull()
+        and ("Touched" in ref.State or not _looks_like_source(ref, source)))
+
+
+def mark_old_shapes(doc):
+    """Mark references in this file that got an old shape back from undo.
+    Returns whether there are any."""
+    old = [ref for ref in _all_references() if ref.Document == doc and _missed_a_change(ref)]
+    for ref in old:
+        ref.touch()
+    return bool(old)
+
+
 def mark_missed(docs):
     """Mark links that missed a size change while their file was closed.
 
@@ -343,10 +359,8 @@ def mark_missed(docs):
     for ref in _all_references():
         source = source_of(ref)
         if (
-            source and source.Document != ref.Document and ref.BindMode == "Synchronized"
-            and (source.Document in docs or ref.Document in docs)
-            and not source.Shape.isNull()
-            and ("Touched" in ref.State or not _looks_like_source(ref, source))
+            source and source.Document != ref.Document
+            and (source.Document in docs or ref.Document in docs) and _missed_a_change(ref)
         ):
             ref.touch()
             changed.append(source.Document)
@@ -477,6 +491,7 @@ def freeze(ref, frozen=True):
 
 def break_link(ref):
     """Drop the link for good. The geometry stays as it is."""
+    ref.Support = []  # FreeCAD does this too, but too late for undo to restore it
     ref.BindMode = "Detached"
 
 
