@@ -138,7 +138,7 @@ class OneFile(Base):
         self.assertIsNotNone(create.SpotPicker.active)
         self.assertEqual(self.asked, [])
         self.click(self.on_house(-15, -15))
-        self.assertTrue(self.hover_text.startswith("New part on HousingLink, Face"))
+        self.assertTrue(self.hover_text.startswith("New part on Housing, Face"))
         wait_for_camera(self.view)
         self.assertIsNone(create.SpotPicker.active)
         self.assertEqual(session.current.body.Label, "Part1")

@@ -251,7 +251,8 @@ class SpotPicker(picker.Picker):
         path, _, element = subname.rpartition(".")
         if not element.startswith("Face"):
             element = core.resolve(asm, path + ".").Label
-        say(f"New part on {spot.item.Label}, {element}" if spot.item else f"New part on {element}")
+        part = spot.item.getLinkedObject(True).Label + ", " if spot.item else ""
+        say(f"New part on {part}{element}")
 
     def pick(self, subname, _):
         try:
