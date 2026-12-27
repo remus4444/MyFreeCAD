@@ -69,7 +69,14 @@ def stop_editing(gui_doc):
     resetEdit leaves the panel behind when a sketch is in another file than the
     assembly, and then no other sketch can be opened.
     """
+    asm, sub = (gui_doc.InEditInfo or (None, ""))[:2]
     gui_doc.resetEdit()
+    if asm and not sub and asm.isDerivedFrom("Assembly::AssemblyObject"):
+        # FreeCAD would open it again as soon as the next sketch is closed. It
+        # forgets that when something else is opened twice; an origin has no panel.
+        for _ in range(2):
+            gui_doc.setEdit(asm.Origin)
+        gui_doc.resetEdit()
     # Panels belong to a file. Without one, this asks about the active file.
     if Gui.Control.activeDialog(gui_doc):
         Gui.Control.closeDialog(gui_doc)
@@ -215,6 +222,7 @@ def show_dependents(sketch):
     They should be faded and pickable, not gone. Sketcher notes what it hid and
     still restores that when the sketch closes.
     """
+    own = current.body if current else sketch  # a layout sketch is in no part
     hidden = getattr(getattr(sketch.ViewObject, "TempoVis", None), "data", None) or {}
     for key, detail in hidden.items():
         if key[0] != "SDVProperty" or getattr(detail, "data", None) is not True:
@@ -222,7 +230,7 @@ def show_dependents(sketch):
         name, _, prop = key[2].partition(".")
         doc = App.listDocuments().get(key[1])
         obj = doc.getObject(name) if doc else None
-        if prop == "Visibility" and obj and obj != sketch and core.body_of(obj) != current.body:
+        if prop == "Visibility" and obj and obj != sketch and core.body_of(obj) != own:
             obj.ViewObject.Visibility = True
 
 
