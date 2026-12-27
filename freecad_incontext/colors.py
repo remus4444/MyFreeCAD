@@ -27,10 +27,16 @@ _ON_LIGHT = 0x0000FFFF, 0x000000FF  # blue and black
 _ON_DARK = 0x5CA8FFFF, 0xFFFFFFFF  # those would hardly show on a dark background
 
 
-def _background_is_dark():
-    color = VIEW.GetUnsigned("BackgroundColor", 0xFFFFFFFF)
+def _brightness(color):
     red, green, blue = color >> 24 & 255, color >> 16 & 255, color >> 8 & 255
-    return 0.3 * red + 0.59 * green + 0.11 * blue < 128
+    return 0.3 * red + 0.59 * green + 0.11 * blue
+
+
+def _background_is_dark():
+    names = ("BackgroundColor",)
+    if VIEW.GetBool("Gradient", False) or VIEW.GetBool("RadialGradient", False):
+        names = ("BackgroundColor2", "BackgroundColor3")  # from one to the other
+    return sum(_brightness(VIEW.GetUnsigned(n, 0xFFFFFFFF)) for n in names) / len(names) < 128
 
 
 def _wanted():

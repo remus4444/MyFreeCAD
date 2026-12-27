@@ -836,6 +836,23 @@ class OneFile(GuiBase):
             for name, color in zip(names, before):
                 VIEW.SetUnsigned(name, color)
 
+    def test_sketch_colors_on_a_gradient(self):
+        """Then FreeCAD does not show the plain background colour."""
+        values = {"BackgroundColor": 0x141414FF, "BackgroundColor2": 0xF0F0F0FF,
+                  "BackgroundColor3": 0xD0D0D0FF}
+        before = {n: VIEW.GetUnsigned(n, 0) for n in values}
+        gradient = VIEW.GetBool("Gradient", False)
+        try:
+            for name, color in values.items():
+                VIEW.SetUnsigned(name, color)
+            for on, blue in ((False, 0x5CA8FFFF), (True, 0x0000FFFF)):
+                VIEW.SetBool("Gradient", on)
+                self.assertEqual(colors._wanted()["EditedEdgeColor"], blue)
+        finally:
+            VIEW.SetBool("Gradient", gradient)
+            for name, color in before.items():
+                VIEW.SetUnsigned(name, color)
+
     def test_convert_and_dimension_take_turns(self):
         self.start_dimension()
         Gui.runCommand("InContext_Convert")
