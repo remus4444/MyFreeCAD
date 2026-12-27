@@ -298,7 +298,7 @@ _hooked = []  # keeps the actions alive
 
 
 def say(text):
-    Gui.getMainWindow().statusBar().showMessage(text, 8000)
+    Gui.getMainWindow().statusBar().showMessage(text.replace("\n", " "), 8000)
 
 
 def is_tool_cursor(cursor):

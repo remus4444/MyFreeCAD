@@ -189,6 +189,20 @@ class OneFile(GuiBase):
         self.click(self.on_ring(radius=10))
         self.assertEqual(len(self.seat.Shape.Edges), 1)
 
+    def test_copying_an_edge_twice_adds_no_undo_step(self):
+        self.edit()
+        self.open_sketch()
+        settings.set_linking(False)
+        try:
+            Gui.runCommand("InContext_Convert")
+            self.click(self.on_ring())
+            self.click(self.on_ring())
+        finally:
+            settings.set_linking(True)
+        self.assertEqual(len(self.seat.Geometry), 1)
+        self.assertEqual(self.box.Document.UndoNames, ["Convert Entities"])
+        self.assertEqual(self.problems, [])
+
     def test_escape_ends_picking_only(self):
         self.edit()
         self.open_sketch()
@@ -262,6 +276,7 @@ class OneFile(GuiBase):
         Gui.runCommand("InContext_Convert")
         count = len(self.ring.Document.Objects)
         self.click(core.frame(self.asm, "HousingLink.").multVec(Vector(-25, -10, 15)))
+        self.assertIn("Bearing cannot reference Housing", self.hover_text)
         self.assertEqual(len(self.problems), 1)
         self.assertIn("Housing depends on Bearing", self.problems[0])
         self.assertEqual(len(self.ring.Document.Objects), count)

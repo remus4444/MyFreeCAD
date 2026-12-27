@@ -484,7 +484,8 @@ def add_to_sketch(sketch, ref, element, defining=False):
 
 def copy_to_sketch(sketch, asm, target, target_path, source, source_path, element,
                    construction=False):
-    """Copy an element of another part into the sketch, without a link."""
+    """Copy an element of another part into the sketch, without a link.
+    False if the sketch already has it."""
     doc = sketch.Document
     with transaction("Convert Entities", doc):
         # FreeCAD does the projecting. The link it needs for that goes again.
@@ -505,6 +506,9 @@ def copy_to_sketch(sketch, asm, target, target_path, source, source_path, elemen
         copies = [copy for copy in copies
                   if not any(copy.isSame(old, 1e-6, 1e-6) for old in sketch.Geometry)]
         sketch.addGeometry(copies, construction)
+        if not copies:
+            doc.abortTransaction()  # no empty undo step
+    return bool(copies)
 
 
 def add_external(sketch, obj, element, defining=False):
