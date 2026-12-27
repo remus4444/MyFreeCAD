@@ -9,9 +9,11 @@ constraint are all FreeCAD's.
 """
 
 import FreeCADGui as Gui
+import Part
+from pivy import coin
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import core, dimension, session, settings
+from . import core, dimension, picker, session, settings
 
 _SHAPES = ("Sketcher_Create", "Sketcher_CompCreate", "Sketcher_CompLine", "Sketcher_CompSlot")
 _NOT_SHAPES = ("Sketcher_CreateFillet", "Sketcher_CreateChamfer", "Sketcher_CompCreateFillets")
@@ -22,6 +24,48 @@ _HARMLESS = ("Sketcher_ToggleConstruction", "Sketcher_Grid", "Sketcher_Snap",
 active = None  # the running Helper, if any
 
 
+class Centers:
+    """The centres of round edges the mouse was on lately, marked in the 3D view.
+
+    Like in SolidWorks: rest on a round edge, and its centre can be snapped to.
+    """
+
+    KEEP = 3
+
+    def __init__(self, view):
+        self.view = view
+        self.known = {}  # picked name of the edge: centre
+        self.points = coin.SoCoordinate3()
+        self.marks = coin.SoMarkerSet()
+        self.marks.markerIndex = coin.SoMarkerSet.CROSS_9_9
+        self.marks.numPoints = 0
+        color = coin.SoBaseColor()
+        color.rgb = (0.94, 0.45, 0.1)
+        self.node = coin.SoAnnotation()  # in front of everything
+        pick = coin.SoPickStyle()
+        pick.style = coin.SoPickStyle.UNPICKABLE
+        for child in (pick, color, self.points, self.marks):
+            self.node.addChild(child)
+        self.view.getSceneGraph().addChild(self.node)
+
+    def wake(self, asm, subname):
+        if subname in self.known:
+            return
+        edge = asm.getSubObject(subname)
+        curve = getattr(edge, "Curve", None)
+        if not isinstance(curve, Part.Circle):
+            return
+        self.known[subname] = curve.Center
+        while len(self.known) > self.KEEP:
+            del self.known[next(iter(self.known))]
+        for i, center in enumerate(self.known.values()):
+            self.points.point.set1Value(i, *center)
+        self.marks.numPoints = len(self.known)
+
+    def close(self):
+        self.view.getSceneGraph().removeChild(self.node)
+
+
 class Helper(dimension.Helper):
     """Lets the running drawing tool snap to the whole assembly."""
 
@@ -30,8 +74,10 @@ class Helper(dimension.Helper):
     def __init__(self, asm, path, sketch):
         super().__init__(asm, path, sketch)
         self.can_snap = False  # to what is hovered
+        self.at_center = False  # of the hovered edge
         self.busy = False  # a click is being linked, or handed on
         self.released = None  # the button came up meanwhile
+        self.centers = Centers(self.view)
 
     def tool_runs(self):
         # The cursor changes with every constraint the tool suggests.
@@ -41,6 +87,10 @@ class Helper(dimension.Helper):
     def forget(self):
         global active
         active = None
+        try:
+            self.centers.close()
+        except RuntimeError:
+            pass  # the view is gone
 
     def eventFilter(self, watched, event):
         if self.busy and watched is self.surface:
@@ -75,7 +125,20 @@ class Helper(dimension.Helper):
     def _find(self, position):
         if not self.sketch.ViewObject.Autoconstraints:
             return None  # switched off in the sketch's panel
-        return self.find(position)
+        return self.find(position) or self._find_center(position)
+
+    def _find_center(self, position):
+        for name, center in self.centers.known.items():
+            off = self._on_screen(center) - position
+            if off.manhattanLength() <= picker.RADIUS:
+                return {"SubName": name, "x": center.x, "y": center.y, "z": center.z,
+                        "center": True}
+        return None
+
+    def _on_screen(self, point):
+        x, y = self.view.getPointOnViewport(point)
+        ratio = self.surface.devicePixelRatioF()
+        return QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
 
     def _hover(self, position):
         self.check()
@@ -83,11 +146,16 @@ class Helper(dimension.Helper):
             return
         hit = None if self._in_sketch() else self._find(position)
         name = hit["SubName"] if hit else None
-        if name != self.hovered:
+        at_center = bool(hit and hit.get("center"))
+        if hit and not at_center:
+            self.centers.wake(self.asm, name)
+        if (name, at_center) != (self.hovered, self.at_center):
             if self.hovered and not self._in_sketch():
                 Gui.Selection.clearPreselection()
-            self.hovered = name
+            self.hovered, self.at_center = name, at_center
             self.can_snap, text = self._describe(name) if name else (False, "")
+            if at_center and self.can_snap:
+                text = text.replace("Snap to ", "Snap to the center of ", 1)
             dimension.say(text)
         if hit and self.can_snap:
             Gui.Selection.setPreselection(self.asm, name, hit["x"], hit["y"], hit["z"], 1)
@@ -140,13 +208,13 @@ class Helper(dimension.Helper):
         point.z = 0
         if settings.linking() or not self._source(hit["SubName"])[0]:
             geometry = core.external_geometry(self.sketch, *self.link(hit["SubName"]))
-            if geometry.TypeId == "Part::GeomPoint":
+            if hit.get("center") and hasattr(geometry, "Center"):
+                point = geometry.Center
+            elif geometry.TypeId == "Part::GeomPoint":
                 point = core.App.Vector(geometry.X, geometry.Y, 0)
             else:
                 point = geometry.value(geometry.parameter(point))
-        x, y = self.view.getPointOnViewport(to_view.multVec(point))
-        ratio = self.surface.devicePixelRatioF()
-        return QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
+        return self._on_screen(to_view.multVec(point))
 
     def _send(self, kind, position, modifiers):
         left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton

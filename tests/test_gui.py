@@ -796,6 +796,20 @@ class OneFile(GuiBase):
         self.finish_drawing()
         self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
 
+    def test_circle_snaps_to_the_center_of_a_round_edge(self):
+        self.in_sketch()
+        middle = self.on_ring(radius=0)
+        self.draw("Sketcher_CreateCircle")
+        self.hover(self.on_screen(middle))
+        self.assertIsNone(snapping.active.hovered)  # not before its edge was touched
+        self.hover(self.on_screen(self.on_ring()))
+        self.click(middle)
+        self.assertEqual(self.hover_text, "Snap to the center of Bearing, Edge3")
+        self.click(self.on_box(20, -15))
+        self.finish_drawing()
+        self.assertIn(("Coincident", 0, 3, 3), self.snaps())
+        self.assertLess(self.seat.Geometry[0].Center.distanceToPoint(Vector(5, 3, 0)), 1e-5)
+
     def test_undo_a_snapped_line(self):
         self.in_sketch()
         self.draw("Sketcher_CreateLine", self.on_ring(), self.on_box(-20, -20))
