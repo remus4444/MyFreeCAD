@@ -5,7 +5,7 @@ button to get out again, like SolidWorks' confirmation corner."""
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import session
+from . import create, session
 
 MARGIN = 10
 
@@ -33,18 +33,13 @@ class Corner(QtWidgets.QFrame):
         row.addWidget(self.button)
         self.shown = None
         self.refresh()
-        # FreeCAD tells that a sketch closes before it is closed, so keep looking.
-        timer = QtCore.QTimer(self)
-        timer.timeout.connect(_refresh)
-        timer.start(200)
         self.move(MARGIN, MARGIN)
         self.show()
 
     def refresh(self):
         now, sketch = session.current, session.edited_sketch()
-        name = now.body.Label
-        if sketch:
-            name = f"{sketch[2].Label} in {name}"
+        owner = now.body if now else sketch[2].getParentGeoFeatureGroup()
+        name = f"{sketch[2].Label} in {owner.Label}" if sketch else owner.Label
         if self.shown == (name, bool(sketch)):
             return
         self.shown = name, bool(sketch)
@@ -67,6 +62,7 @@ def _plain(text):
 
 
 _corner = None
+_timer = None
 
 
 def _drop():
@@ -80,20 +76,39 @@ def _drop():
             pass  # went with its view
 
 
-def _session_changed():
-    global _corner
-    _drop()
+def _view():
+    """The 3D view something is being edited in, or None."""
     if session.current:
-        _corner = Corner(session.current.view.graphicsView())
+        return session.current.view
+    sketch = session.edited_sketch()
+    if sketch and create.is_layout(sketch[2]):
+        return Gui.getDocument(sketch[2].Document.Name).activeView()
+    return None
+
+
+def _session_changed():
+    _drop()
+    _refresh()
 
 
 def _refresh():
-    if _corner and session.current:
-        try:
-            _corner.refresh()
-        except (ReferenceError, RuntimeError):
+    global _corner
+    try:
+        view = _view()
+        if not view:
             _drop()
+        elif _corner:
+            _corner.refresh()
+        else:
+            _corner = Corner(view.graphicsView())
+    except (AttributeError, ReferenceError, RuntimeError):
+        _drop()  # the view was closed
 
 
 def install():
+    global _timer
     session.listeners.append(_session_changed)
+    # FreeCAD tells that a sketch closes before it is closed, so keep looking.
+    _timer = QtCore.QTimer(Gui.getMainWindow())
+    _timer.timeout.connect(_refresh)
+    _timer.start(200)

@@ -4,7 +4,7 @@
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import commands, session, settings
+from . import colors, commands, session, settings
 
 WORKBENCHES = {"PartDesignWorkbench", "SketcherWorkbench", "AssemblyWorkbench"}
 _toolbar = None
@@ -26,7 +26,7 @@ class Toolbar(QtWidgets.QToolBar):
             action.triggered.connect(lambda _=False, n=name: self.run(n))
             self.addAction(action)
             self.buttons[name] = action
-        self._add_fades()
+        self._add_choices()
         timer = QtCore.QTimer(self)
         timer.timeout.connect(self.refresh)
         timer.start(300)
@@ -44,10 +44,10 @@ class Toolbar(QtWidgets.QToolBar):
             if action.isCheckable():
                 action.setChecked(commands.COMMAND_OBJECTS[name].is_on())
 
-    def _add_fades(self):
-        """The little arrow at Edit in Context: how see-through other parts get."""
+    def _add_choices(self):
+        """The little arrow at Edit in Context: how things look meanwhile."""
         menu = QtWidgets.QMenu(self)
-        menu.addSection("Other parts")
+        menu.addAction("Other parts").setEnabled(False)  # macOS hides section titles
         group = QtGui.QActionGroup(menu)
         for text, percent in settings.FADES:
             choice = menu.addAction(text)
@@ -55,9 +55,21 @@ class Toolbar(QtWidgets.QToolBar):
             choice.setChecked(round(settings.fade() * 100) == percent)
             choice.triggered.connect(lambda _=False, p=percent: self._set_fade(p))
             group.addAction(choice)
+        menu.addSeparator()
+        menu.addAction("Sketches").setEnabled(False)
+        choice = menu.addAction("Blue and black lines")
+        choice.setToolTip("Blue until a line is fully defined, then black")
+        choice.setCheckable(True)
+        choice.setChecked(colors.switched_on())
+        choice.triggered.connect(colors.switch)
         edit = self.buttons["InContext_Edit"]
         edit.setMenu(menu)
-        self.widgetForAction(edit).setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        button = self.widgetForAction(edit)
+        button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        # FreeCAD's themes make room for the arrow of buttons with this name.
+        button.setObjectName("qt_toolbutton_menubutton")
+        button.style().unpolish(button)
+        button.style().polish(button)
 
     @staticmethod
     def _set_fade(percent):

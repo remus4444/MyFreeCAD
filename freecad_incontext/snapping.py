@@ -10,7 +10,6 @@ constraint are all FreeCAD's.
 
 import FreeCADGui as Gui
 import Part
-from pivy import coin
 from PySide import QtCore, QtGui, QtWidgets
 
 from . import core, dimension, picker, session, settings
@@ -25,6 +24,27 @@ _TEXT = "Sketcher_CreateText"
 active = None  # the running Helper, if any
 
 
+class _Mark(QtWidgets.QWidget):
+    """A small orange cross on top of the 3D view.
+
+    Not in the scene: the markers of joints would cover it there, and those are
+    often in the very same place.
+    """
+
+    def __init__(self, surface):
+        super().__init__(surface)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.resize(15, 15)
+
+    def paintEvent(self, _):
+        painter = QtGui.QPainter(self)
+        for color, width in ((QtCore.Qt.white, 4), (QtGui.QColor("#e8590c"), 2)):
+            painter.setPen(QtGui.QPen(color, width))
+            painter.drawLine(7, 1, 7, 13)
+            painter.drawLine(1, 7, 13, 7)
+        painter.end()
+
+
 class Centers:
     """The centres of round edges the mouse was on lately, marked in the 3D view.
 
@@ -33,21 +53,12 @@ class Centers:
 
     KEEP = 3
 
-    def __init__(self, view):
-        self.view = view
+    def __init__(self, surface, on_screen):
+        self.surface, self.on_screen = surface, on_screen
         self.known = {}  # picked name of the edge: centre
-        self.points = coin.SoCoordinate3()
-        self.marks = coin.SoMarkerSet()
-        self.marks.markerIndex = coin.SoMarkerSet.CROSS_9_9
-        self.marks.numPoints = 0
-        color = coin.SoBaseColor()
-        color.rgb = (0.94, 0.45, 0.1)
-        self.node = coin.SoAnnotation()  # in front of everything
-        pick = coin.SoPickStyle()
-        pick.style = coin.SoPickStyle.UNPICKABLE
-        for child in (pick, color, self.points, self.marks):
-            self.node.addChild(child)
-        self.view.getSceneGraph().addChild(self.node)
+        self.marks = {}
+        self.timer = QtCore.QTimer(surface)  # the view can turn without the mouse
+        self.timer.timeout.connect(self.place)
 
     def wake(self, asm, subname):
         if subname in self.known:
@@ -57,14 +68,25 @@ class Centers:
         if not isinstance(curve, Part.Circle):
             return
         self.known[subname] = curve.Center
+        self.marks[subname] = _Mark(self.surface)
         while len(self.known) > self.KEEP:
-            del self.known[next(iter(self.known))]
-        for i, center in enumerate(self.known.values()):
-            self.points.point.set1Value(i, *center)
-        self.marks.numPoints = len(self.known)
+            oldest = next(iter(self.known))
+            del self.known[oldest]
+            self.marks.pop(oldest).deleteLater()
+        self.place()
+        self.timer.start(50)
+
+    def place(self):
+        for name, mark in self.marks.items():
+            mark.move(self.on_screen(self.known[name]).toPoint() - QtCore.QPoint(7, 7))
+            mark.show()
 
     def close(self):
-        self.view.getSceneGraph().removeChild(self.node)
+        self.timer.stop()
+        self.timer.deleteLater()
+        for mark in self.marks.values():
+            mark.hide()
+            mark.deleteLater()
 
 
 class Helper(dimension.Helper):
@@ -80,7 +102,7 @@ class Helper(dimension.Helper):
         self.at_center = False  # of the hovered edge
         self.busy = False  # a click is being linked, or handed on
         self.released = None  # the button came up meanwhile
-        self.centers = Centers(self.view)
+        self.centers = Centers(self.surface, self._on_screen)
 
     def tool_runs(self):
         # The cursor changes with every constraint the tool suggests.

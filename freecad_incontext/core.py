@@ -20,6 +20,7 @@ MOVED = "Moved"
 FROZEN = "Frozen"
 BROKEN = "Broken off"
 MISSING = "Source missing"
+FAILED = "Source has an error"
 UNKNOWN = "Assembly not open"
 
 # FreeCAD's joint solver stops with parts this far off. Not a real move.
@@ -319,15 +320,69 @@ def add_reference(asm, target, target_path, source, source_path):
     return ref
 
 
+def _all_references():
+    for doc in App.listDocuments().values():
+        for ref in doc.findObjects("PartDesign::SubShapeBinder"):
+            if is_reference(ref):
+                yield ref
+
+
 def _links_to(doc):
     """(reference, its file) for links to this file in other open files."""
-    for other in App.listDocuments().values():
-        if other == doc:
-            continue
-        for ref in other.findObjects("PartDesign::SubShapeBinder"):
-            source = source_of(ref) if is_reference(ref) else None
-            if source and source.Document == doc:
-                yield ref, other
+    for ref in _all_references():
+        source = source_of(ref)
+        if source and source.Document == doc != ref.Document:
+            yield ref, ref.Document
+
+
+def _looks_like_source(ref, source):
+    """Whether a reference still has the size and shape of its source."""
+    ours, theirs = ([_fingerprint(e) for e in _local_shape(o).Edges] for o in (ref, source))
+
+    def same():
+        return len(ours) == len(theirs) and all(
+            abs(a - b) < 1e-5 for x, y in zip(ours, theirs) for a, b in zip(x, y))
+
+    if same():
+        return True
+    for prints in (ours, theirs):  # sketches are numbered differently
+        prints.sort(key=lambda numbers: [round(n, 3) for n in numbers])
+    return same()
+
+
+def _missed_a_change(ref):
+    source = source_of(ref)
+    return bool(
+        source and ref.BindMode == "Synchronized" and not source.Shape.isNull()
+        and ("Touched" in ref.State or not _looks_like_source(ref, source)))
+
+
+def mark_old_shapes(doc):
+    """Mark references in this file that got an old shape back from undo.
+    Returns whether there are any."""
+    old = [ref for ref in _all_references() if ref.Document == doc and _missed_a_change(ref)]
+    for ref in old:
+        ref.touch()
+    return bool(old)
+
+
+def mark_missed(docs):
+    """Mark links that missed a size change while their file was closed.
+
+    FreeCAD notices some of these when it opens a file, and then waits for a
+    refresh. It does not if the changed file was opened first. Returns the files
+    with the changed sources.
+    """
+    changed = []
+    for ref in _all_references():
+        source = source_of(ref)
+        if (
+            source and source.Document != ref.Document
+            and (source.Document in docs or ref.Document in docs) and _missed_a_change(ref)
+        ):
+            ref.touch()
+            changed.append(source.Document)
+    return list(dict.fromkeys(changed))
 
 
 def mark_outdated(doc):
@@ -349,6 +404,23 @@ def followers(doc):
     return list(dict.fromkeys(parts + assemblies))
 
 
+def links_by_file(doc):
+    """(reference, assembly) where one is in this file and the other is not."""
+    found = []
+    for ref in _all_references():
+        asm = find_assembly(ref)
+        if asm and asm.Document != ref.Document and doc in (asm.Document, ref.Document):
+            found.append((ref, asm))
+    return found
+
+
+def store_file(ref, asm):
+    """Note the assembly's file again, after one of the two was saved elsewhere."""
+    path = _relative(asm.Document, ref.Document)
+    if ref.AssemblyFile != path:
+        ref.AssemblyFile = path
+
+
 def find_assembly(ref):
     """The open assembly a reference was captured from, or None."""
     docs = list(App.listDocuments().values())
@@ -359,11 +431,11 @@ def find_assembly(ref):
             d for d in docs
             if d.FileName and os.path.normcase(os.path.realpath(d.FileName)) == wanted
         ]
-        if not found:  # one of the files may have been moved
+        if not found and not os.path.exists(wanted):  # moved or renamed
             name = os.path.basename(ref.AssemblyFile)
             found = [d for d in docs if os.path.basename(d.FileName) == name]
-            if len(found) > 1:
-                return None
+            if len(found) != 1:
+                return _find_renamed(ref, docs)
     else:
         found = [ref.Document]
     for doc in found:
@@ -371,6 +443,20 @@ def find_assembly(ref):
         if asm and asm.getSubObject(ref.TargetPath, retType=1):
             return asm
     return None
+
+
+def _find_renamed(ref, docs):
+    """The one open assembly that has both parts where the reference says."""
+    found = []
+    for doc in docs:
+        asm = doc.getObject(ref.AssemblyObject)
+        if (
+            asm and asm.isDerivedFrom("Assembly::AssemblyObject") and source_of(ref)
+            and resolve(asm, ref.TargetPath) == body_of(ref)
+            and resolve(asm, ref.SourcePath) == source_of(ref)
+        ):
+            found.append(asm)
+    return found[0] if len(found) == 1 else None
 
 
 def state(ref):
@@ -386,15 +472,21 @@ def state(ref):
         return UNKNOWN
     if resolve(asm, ref.SourcePath) != source:
         return MISSING
-    if same_placement(ref.Placement, capture(asm, ref.TargetPath, ref.SourcePath)):
-        return UP_TO_DATE
-    return MOVED
+    if not same_placement(ref.Placement, capture(asm, ref.TargetPath, ref.SourcePath)):
+        return MOVED
+    return FAILED if _has_error(source) else UP_TO_DATE
+
+
+def _has_error(source):
+    """Whether size changes are stuck. The reference keeps the last good shape."""
+    return source.Shape.isNull() or not all(
+        o.isValid() for o in (source, *getattr(source, "Group", ())))
 
 
 def update_position(ref):
     """Recapture the source's position. Returns True if it changed."""
     now = state(ref)
-    if now == UP_TO_DATE:
+    if now in (UP_TO_DATE, FAILED):
         return False
     if now == UNKNOWN:
         name = os.path.basename(ref.AssemblyFile) or ref.AssemblyDocument
@@ -415,6 +507,7 @@ def freeze(ref, frozen=True):
 
 def break_link(ref):
     """Drop the link for good. The geometry stays as it is."""
+    ref.Support = []  # FreeCAD does this too, but too late for undo to restore it
     ref.BindMode = "Detached"
 
 

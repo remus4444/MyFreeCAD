@@ -3,7 +3,8 @@
 
 FreeCAD recomputes only the file that was changed. Parts in other files that
 link to it are marked as outdated and wait for a refresh. This does that
-refresh, for files with links made by this addon only.
+refresh, for files with links made by this addon only. It also catches up when
+a file is opened, and keeps links working when a file is saved elsewhere.
 """
 
 import FreeCAD as App
@@ -14,6 +15,8 @@ from . import core
 
 _waiting = []
 _undone = []
+_opened = []
+_saving = {}
 _busy = False
 
 
@@ -33,6 +36,31 @@ class _Observer:
 
     slotRedoDocument = slotUndoDocument
 
+    def slotCreatedDocument(self, doc):
+        if not _opened:
+            QtCore.QTimer.singleShot(0, _catch_up)
+        _opened.append(doc.Name)
+
+    def slotBeforeChangeDocument(self, doc, prop):
+        if prop == "FileName" and doc.FileName:
+            _saving[doc.Name] = core.links_by_file(doc)
+
+    def slotChangedDocument(self, doc, prop):
+        if prop == "FileName":
+            for ref, asm in _saving.pop(doc.Name, ()):
+                core.store_file(ref, asm)
+
+
+def _catch_up():
+    """Follow sizes that changed while a file was closed."""
+    docs = [d for name, d in App.listDocuments().items() if name in _opened]
+    if any(doc.Restoring for doc in docs):
+        QtCore.QTimer.singleShot(100, _catch_up)
+        return
+    _opened.clear()
+    for doc in core.mark_missed(docs):
+        _observer.slotRecomputedDocument(doc)
+
 
 def _follow():
     global _busy
@@ -43,7 +71,10 @@ def _follow():
     _busy = True
     try:
         for name in undone & set(App.listDocuments()):
-            core.mark_outdated(App.getDocument(name))
+            doc = App.getDocument(name)
+            if core.mark_old_shapes(doc):
+                doc.recompute()
+            core.mark_outdated(doc)
         done = set()  # once each is enough, and cannot go on forever
         while changed:  # a part that follows can have followers itself
             doc = App.listDocuments().get(changed.pop(0))

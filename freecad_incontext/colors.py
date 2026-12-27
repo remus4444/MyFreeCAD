@@ -14,7 +14,7 @@ from . import session
 
 VIEW = App.ParamGet("User parameter:BaseApp/Preferences/View")
 OWN = App.ParamGet("User parameter:BaseApp/Preferences/Mod/InContext")
-SWITCH = "SolidWorksSketchColors"  # set this to false to keep the theme's colours
+SWITCH = "SolidWorksSketchColors"  # false keeps the theme's colours
 
 _UNDEFINED = ("EditedEdgeColor",)
 _DEFINED = (
@@ -45,7 +45,7 @@ def _wanted():
 
 
 def apply():
-    if OWN.GetString("ThemeColors") or not OWN.GetBool(SWITCH, True):
+    if OWN.GetString("ThemeColors") or not switched_on():
         return
     known = {name: value for kind, name, value in VIEW.GetContents() or ()
              if kind == "Unsigned Long"}
@@ -74,6 +74,18 @@ def restore():
 def refresh():
     if session.edited_sketch():
         apply()
+    else:
+        restore()
+
+
+def switched_on():
+    return OWN.GetBool(SWITCH, True)
+
+
+def switch(on):
+    OWN.SetBool(SWITCH, on)
+    if on:
+        refresh()
     else:
         restore()
 
