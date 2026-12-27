@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Toolbar commands."""
+
+import os
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from PySide import QtCore, QtWidgets
+
+from . import core, picker, session
+
+ICONS = os.path.join(os.path.dirname(__file__), "resources", "icons")
+COMMANDS = [
+    "InContext_Edit",
+    "InContext_Convert",
+    "InContext_UpdatePosition",
+    "InContext_References",
+    "InContext_Exit",
+]
+
+
+def icon(name):
+    return os.path.join(ICONS, name + ".svg")
+
+
+def say(text):
+    Gui.getMainWindow().statusBar().showMessage(text, 8000)
+
+
+def explain(error):
+    """Show a problem the user can do something about."""
+    QtWidgets.QMessageBox.warning(Gui.getMainWindow(), "In-Context", str(error))
+
+
+def recompute(*bodies):
+    """Recompute the files of these bodies, then the assembly showing them."""
+    names = [b.Document.Name for b in bodies]
+    if session.current:
+        names.append(session.current.asm_doc)
+    for name in dict.fromkeys(names):
+        App.getDocument(name).recompute()
+
+
+class Command:
+    text = tip = pixmap = ""
+
+    def GetResources(self):
+        return {"MenuText": self.text, "ToolTip": self.tip, "Pixmap": icon(self.pixmap)}
+
+    def IsActive(self):
+        return bool(App.listDocuments())
+
+    def Activated(self, *_):
+        try:
+            self.run()
+        except core.InContextError as error:
+            explain(error)
+
+
+class Edit(Command):
+    text = "Edit in Context"
+    tip = "Edit the selected part inside the assembly. Other parts fade but can still be picked."
+    pixmap = "edit"
+
+    def run(self):
+        found = session.selected_part()
+        if not found:
+            raise core.InContextError("Select a Part Design part inside an assembly first.")
+        asm, path, body = found
+        Convert.stop()
+        session.enter(asm, path, body)
+        say(f"Editing {body.Label} in {asm.Label}")
+
+
+class Convert(Command):
+    text = "Convert Entities"
+    tip = (
+        "With a sketch open, click edges, faces or points of other parts to add them to the "
+        "sketch, linked. Hold Shift to add a guide that is not part of the profile. "
+        "Esc to finish."
+    )
+    pixmap = "convert"
+    hint = "Click geometry on other parts. Shift: guide only. Esc: finish."
+    active = None
+
+    def IsActive(self):
+        return session.edited_sketch() is not None
+
+    @classmethod
+    def stop(cls):
+        if cls.active:
+            cls.active.stop()
+
+    def run(self):
+        if Convert.active:
+            Convert.stop()
+            return
+        asm, path, sketch = session.edited_sketch()
+        body = core.body_of(sketch)
+        if asm is None or body is None:
+            raise core.InContextError(
+                "Open this sketch from the assembly: select the part there and press "
+                "Edit in Context."
+            )
+        now = session.current
+        if not now or (now.asm, now.path) != (asm, path):
+            session.enter(asm, path, body, in_sketch=True)
+        if Gui.Command.get("Sketcher_StopOperation"):
+            Gui.runCommand("Sketcher_StopOperation")
+
+        def pick(subname, guide):
+            self.pick(asm, path, body, sketch, subname, guide)
+
+        Convert.active = picker.Picker(asm, path, pick, self.stopped, self.hover)
+        Convert.active.start()
+        say(self.hint)
+
+    @staticmethod
+    def hover(asm, subname):
+        """Say what a click would link. Lines of two parts can overlap."""
+        try:
+            found = core.split_pick(asm, subname) if subname else None
+        except core.InContextError as error:
+            say(str(error))
+            return
+        say(f"Link to {core.name_of(found[1])}, {found[2]}" if found else Convert.hint)
+
+    @staticmethod
+    def stopped():
+        Convert.active = None
+        say("")
+
+    @staticmethod
+    def pick(asm, path, body, sketch, subname, guide):
+        try:
+            found = core.split_pick(asm, subname)
+            if not found:
+                return
+            source_path, source, element = found
+            with core.transaction("Convert Entities", body.Document):
+                ref = core.add_reference(asm, body, path, source, source_path)
+                added = core.add_to_sketch(sketch, ref, element, defining=not guide)
+                recompute(body)
+            say(f"Linked to {core.name_of(source)}" if added else "Already in this sketch")
+        except core.InContextError as error:
+            explain(error)
+
+
+class UpdatePosition(Command):
+    text = "Update Position"
+    tip = "Move the active part's references to where the other parts are now."
+    pixmap = "update"
+
+    def IsActive(self):
+        return bool(bodies_in_scope())
+
+    def run(self):
+        update([ref for body in bodies_in_scope() for ref in core.references(body)])
+
+
+def bodies_in_scope():
+    """The part being edited, else the selected part, else every part with references."""
+    if session.current:
+        bodies = [session.current.body]
+    else:
+        found = session.selected_part()
+        bodies = [found[2]] if found else [
+            o for d in App.listDocuments().values() for o in d.findObjects("PartDesign::Body")
+        ]
+    return [b for b in bodies if core.references(b)]
+
+
+def update(refs):
+    """Update several references. Frozen and broken ones are left alone."""
+    moved, problems, bodies = 0, [], []
+    by_doc = {}
+    for ref in refs:
+        if core.state(ref) in (core.FROZEN, core.BROKEN):
+            continue
+        by_doc.setdefault(ref.Document, []).append(ref)
+    for doc, group in by_doc.items():
+        with core.transaction("Update Position", doc):
+            for ref in group:
+                try:
+                    moved += core.update_position(ref)
+                    core.reconnect(ref)
+                    bodies.append(core.body_of(ref))
+                except core.InContextError as error:
+                    problems.append(str(error))
+            doc.recompute()
+    recompute(*bodies)
+    if problems:
+        raise core.InContextError("\n".join(dict.fromkeys(problems)))
+    say(f"{moved} position{'' if moved == 1 else 's'} updated" if moved else "Already up to date")
+
+
+class References(Command):
+    text = "References"
+    tip = "Show what the active part depends on."
+    pixmap = "references"
+
+    def run(self):
+        from . import panel
+
+        panel.toggle()
+
+
+class Exit(Command):
+    text = "Exit Context"
+    tip = "Stop editing in context and restore the view."
+    pixmap = "exit"
+
+    def IsActive(self):
+        return session.current is not None
+
+    def run(self):
+        Convert.stop()
+        session.leave()
+        say("")
+
+
+class _SketchWatcher:
+    """Stops picking when the sketch is closed some other way."""
+
+    def slotResetEdit(self, _):
+        if Convert.active:
+            QtCore.QTimer.singleShot(0, Convert.stop)
+
+
+_watcher = _SketchWatcher()
+
+
+def install():
+    for name, command in zip(COMMANDS, (Edit, Convert, UpdatePosition, References, Exit)):
+        Gui.addCommand(name, command())
+    Gui.addDocumentObserver(_watcher)

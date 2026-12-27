@@ -1,0 +1,496 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""GUI tests. They send mouse events to the 3D view, so leave the mouse alone.
+
+Run with: FreeCAD tests/run_gui.py
+"""
+
+import math
+import os
+import shutil
+import tempfile
+import unittest
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from FreeCAD import Placement, Rotation, Vector
+from PySide import QtCore, QtGui, QtWidgets
+from PySide6 import QtTest  # not in FreeCAD's PySide shim
+
+import parts
+from freecad_incontext import commands, core, panel, session
+
+
+def settle(ms=60):
+    end = QtCore.QElapsedTimer()
+    end.start()
+    while end.elapsed() < ms:
+        QtWidgets.QApplication.processEvents()
+
+
+def wait_for_camera(view):
+    """Opening a sketch swings the camera; wait until it has stopped."""
+    last = None
+    for _ in range(100):
+        settle(50)
+        now = view.getCamera()
+        if now == last:
+            return
+        last = now
+
+
+VIEW = App.ParamGet("User parameter:BaseApp/Preferences/View")
+
+
+def setUpModule():
+    global _animate
+    _animate = VIEW.GetBool("UseNavigationAnimations", True)
+    VIEW.SetBool("UseNavigationAnimations", False)
+
+
+def tearDownModule():
+    VIEW.SetBool("UseNavigationAnimations", _animate)
+
+
+class GuiBase(unittest.TestCase):
+    split = False
+
+    def setUp(self):
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        self.folder = tempfile.mkdtemp(prefix="incontext_gui_")
+        self.problems = []
+        self.explain, commands.explain = commands.explain, lambda e: self.problems.append(str(e))
+        self.asm, self.box, self.ring = parts.arm(self.folder if self.split else None)
+        if not self.split:
+            self.box.ViewObject.Visibility = self.ring.ViewObject.Visibility = False
+        for doc in App.listDocuments().values():
+            doc.UndoMode = 1
+            doc.clearUndos()
+        Gui.setActiveDocument(self.asm.Document.Name)
+        App.setActiveDocument(self.asm.Document.Name)
+        Gui.activateWorkbench("AssemblyWorkbench")
+        self.view = Gui.getDocument(self.asm.Document.Name).activeView()
+        self.view.viewIsometric()
+        Gui.SendMsgToActiveView("ViewFit")
+        settle()
+
+    def tearDown(self):
+        commands.explain = self.explain
+        commands.Convert.stop()
+        session.leave()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        shutil.rmtree(self.folder)
+
+    # --- steps a user takes
+
+    def edit(self, path="HousingLink."):
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(self.asm.Document.Name, self.asm.Name, path)
+        Gui.runCommand("InContext_Edit")
+        settle()
+
+    def open_sketch(self, path="HousingLink.Seat."):
+        self.assertTrue(Gui.getDocument(self.asm.Document.Name).setEdit(self.asm, 0, path))
+        wait_for_camera(self.view)
+
+    def close_sketch(self):
+        session.stop_editing(Gui.getDocument(self.asm.Document.Name))
+        wait_for_camera(self.view)
+
+    def press(self, text):
+        """Press a button of the task panel."""
+        for box in Gui.getMainWindow().findChildren(QtWidgets.QDialogButtonBox):
+            for button in box.buttons():
+                if button.isVisible() and button.text().replace("&", "") == text:
+                    button.click()
+                    settle(100)
+                    return
+        self.fail(f"No {text} button")
+
+    def hover(self, where):
+        """Send the event itself: QTest moves the real cursor instead."""
+        surface = self.view.graphicsView().viewport()
+        event = QtGui.QMouseEvent(
+            QtCore.QEvent.MouseMove, QtCore.QPointF(where),
+            QtCore.QPointF(surface.mapToGlobal(where)),
+            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)
+        QtWidgets.QApplication.sendEvent(surface, event)
+        settle(30)
+
+    def click(self, point, modifier=QtCore.Qt.NoModifier):
+        surface = self.view.graphicsView().viewport()
+        x, y = self.view.getPointOnViewport(point)
+        ratio = surface.devicePixelRatioF()
+        where = QtCore.QPoint(round(x / ratio), round((self.view.getSize()[1] - 1 - y) / ratio))
+        self.hover(where)
+        self.hover_text = Gui.getMainWindow().statusBar().currentMessage()
+        QtTest.QTest.mouseClick(surface, QtCore.Qt.LeftButton, modifier, where)
+        settle(80)
+
+    def on_ring(self, radius=16, z=7, angle=1.0, link="BearingLink."):
+        place = core.frame(self.asm, link)
+        return place.multVec(Vector(radius * math.cos(angle), radius * math.sin(angle), z))
+
+    def convert_edge(self):
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        self.click(self.on_ring())
+        self.assertEqual(self.problems, [])
+        return core.references(self.box)[0]
+
+    @property
+    def seat(self):
+        return self.box.Document.getObject("Seat")
+
+
+class OneFile(GuiBase):
+    def test_click_links_the_edge_and_keeps_the_sketch_open(self):
+        ref = self.convert_edge()
+        self.assertEqual(self.hover_text, "Link to Bearing, Edge3")
+        self.assertEqual([(o, s) for o, s in self.seat.ExternalGeometry], [(ref, ("Edge3",))])
+        circle = self.seat.ExternalGeo[2]
+        self.assertAlmostEqual(circle.Radius, 16, 5)
+        self.assertAlmostEqual(circle.Center.x, 5, 5)
+        self.assertAlmostEqual(circle.Center.y, 3, 5)
+        self.assertIsNotNone(session.edited_sketch())
+        self.click(self.on_ring())  # the same edge again
+        self.assertEqual(len(core.references(self.box)), 1)
+        self.assertEqual(self.problems, [])
+        self.click(self.on_ring(radius=10))
+        self.assertEqual(len(core.references(self.box)), 1)
+        self.assertAlmostEqual(self.seat.ExternalGeo[3].Radius, 10, 5)
+
+    def test_pocket_follows_size(self):
+        self.convert_edge()
+        self.close_sketch()
+        before = self.box.Shape.Volume
+        pocket = self.box.newObject("PartDesign::Pocket", "SeatPocket")
+        pocket.Profile, pocket.Length = self.seat, 7
+        commands.recompute(self.box)
+        self.assertAlmostEqual(before - self.box.Shape.Volume, math.pi * 16**2 * 7, 2)
+        parts.set_od(self.ring, 35)
+        commands.recompute(self.ring, self.box)
+        self.assertAlmostEqual(before - self.box.Shape.Volume, math.pi * 17.5**2 * 7, 2)
+
+    def test_shift_adds_a_guide_only(self):
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        self.click(self.on_ring(), QtCore.Qt.ShiftModifier)
+        self.assertEqual(len(self.seat.ExternalGeometry), 1)
+        self.assertEqual(len(self.seat.Shape.Edges), 0)
+        self.click(self.on_ring(radius=10))
+        self.assertEqual(len(self.seat.Shape.Edges), 1)
+
+    def test_escape_ends_picking_only(self):
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        QtTest.QTest.keyClick(self.view.graphicsView().viewport(), QtCore.Qt.Key_Escape)
+        settle()
+        self.assertIsNone(commands.Convert.active)
+        self.assertIsNotNone(session.edited_sketch())
+
+    def test_closing_the_sketch_ends_picking(self):
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        self.close_sketch()
+        self.assertIsNone(commands.Convert.active)
+
+    def test_convert_without_edit_in_context_first(self):
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        self.assertIsNotNone(session.current)
+        self.click(self.on_ring())
+        self.assertEqual(len(core.references(self.box)), 1)
+
+    def test_overlapping_lines_are_told_apart(self):
+        """A sketch in another part can lie right on top of the picked line."""
+        bar = Gui.getMainWindow().statusBar()
+        cover = parts.sketch_on_xy(self.ring, "Cover", 9)
+        parts.add_circle(cover, 32)
+        self.ring.Document.recompute()
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        for shown, name in ((True, "Cover in Bearing"), (False, "Bearing")):
+            cover.ViewObject.Visibility = shown
+            settle()
+            self.hover(QtCore.QPoint(3, 3))
+            self.click(self.on_ring())
+            self.assertEqual(bar.currentMessage(), f"Linked to {name}")
+        self.assertEqual(
+            [r.SourceLabel for r in core.references(self.box)], ["Cover in Bearing", "Bearing"])
+
+    def test_far_edge_is_not_picked_through_a_face(self):
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        self.click(self.on_ring(radius=13))
+        (_, elements), = self.seat.ExternalGeometry
+        self.assertTrue(elements[0].startswith("Face"), elements)
+
+    def test_loop_is_refused_and_leaves_nothing(self):
+        self.convert_edge()
+        session.leave()
+        parts.sketch_on_xy(self.ring, "Probe", 7)
+        self.ring.Document.recompute()
+        self.edit("BearingLink.")
+        self.open_sketch("BearingLink.Probe.")
+        self.assertTrue(self.asm.Document.HousingLink.ViewObject.Visibility)
+        Gui.runCommand("InContext_Convert")
+        count = len(self.ring.Document.Objects)
+        self.click(core.frame(self.asm, "HousingLink.").multVec(Vector(-25, -10, 15)))
+        self.assertEqual(len(self.problems), 1)
+        self.assertIn("Housing depends on Bearing", self.problems[0])
+        self.assertEqual(len(self.ring.Document.Objects), count)
+
+    def test_update_position_button(self):
+        ref = self.convert_edge()
+        self.close_sketch()
+        item = self.asm.Document.BearingLink
+        item.Placement = parts.HOUSING_AT.multiply(Placement(Vector(-4, 1, 15), Rotation()))
+        commands.recompute(self.box)
+        self.assertEqual(core.state(ref), core.MOVED)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Center.x, 5, 5)
+        Gui.runCommand("InContext_UpdatePosition")
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Center.x, -4, 5)
+
+    def test_undo_and_redo(self):
+        self.convert_edge()
+        self.close_sketch()
+        doc = self.box.Document
+        self.assertEqual(doc.UndoNames[0], "Convert Entities")
+        doc.undo()
+        self.assertEqual(core.references(self.box), [])
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        doc.redo()
+        self.assertEqual(len(core.references(self.box)), 1)
+        self.assertEqual(len(self.seat.ExternalGeometry), 1)
+
+    def test_undo_keys_act_on_the_part(self):
+        self.convert_edge()
+        commands.Convert.stop()
+        surface = self.view.graphicsView().viewport()
+        surface.setFocus()
+        for shift, left in ((QtCore.Qt.NoModifier, 0), (QtCore.Qt.ShiftModifier, 1)):
+            if self.split:
+                QtTest.QTest.keyClick(
+                    surface, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier | shift)
+            else:  # FreeCAD's own undo
+                Gui.runCommand("Std_Redo" if left else "Std_Undo")
+            settle()
+            self.assertEqual(len(core.references(self.box)), left)
+            self.assertIsNotNone(session.edited_sketch())
+
+    def test_pocket_shows_after_ok(self):
+        self.convert_edge()
+        commands.Convert.stop()
+        self.press("OK")
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(self.asm.Document.Name, "Assembly", "HousingLink.Seat.")
+        Gui.runCommand("PartDesign_Pocket")
+        settle(300)
+        # Looking at another file meanwhile must not close the panel.
+        mine = Gui.getDocument(self.asm.Document.Name)
+        App.newDocument("Other")
+        settle(700)
+        self.assertTrue(Gui.Control.activeDialog(mine))
+        self.assertIsNotNone(mine.getInEdit())
+        App.closeDocument("Other")
+        Gui.setActiveDocument(mine.Document.Name)
+        settle(100)
+        self.press("OK")
+        settle(700)
+        self.assertTrue(self.box.Tip.isDerivedFrom("PartDesign::Pocket"))
+        self.assertTrue(self.box.Tip.ViewObject.Visibility)
+        self.assertIsNone(Gui.getDocument(self.asm.Document.Name).getInEdit())
+        self.assertIsNotNone(session.current)
+
+    def test_size_follows_without_a_refresh(self):
+        self.convert_edge()
+        session.leave()
+        parts.set_od(self.ring, 35)
+        self.ring.Document.recompute()  # what closing its sketch does
+        settle(300)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
+        shown = self.asm.getSubObject("BearingLink.")
+        self.assertAlmostEqual(shown.BoundBox.XLength, 35, 1)
+
+    def test_undo_of_a_size_follows(self):
+        self.convert_edge()
+        session.leave()
+        doc = self.ring.Document
+        doc.openTransaction("Outer diameter")
+        parts.set_od(self.ring, 35)
+        doc.recompute()
+        doc.commitTransaction()
+        settle(300)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
+        doc.undo()
+        settle(300)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 16, 5)
+        doc.redo()
+        settle(300)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
+
+    # --- leaving
+
+    def look(self):
+        """Everything Exit Context has to put back."""
+        shown = {}
+        for doc in App.listDocuments().values():
+            for obj in doc.Objects:
+                view = obj.ViewObject
+                shown[doc.Name, obj.Name] = (
+                    view.Visibility, view.RootNode.getNumChildren(),
+                    getattr(view, "Transparency", None), getattr(view, "OverrideMaterial", None))
+        return shown, self.view.getActiveObject("pdbody"), Gui.activeWorkbench().name()
+
+    def test_exit_restores_everything(self):
+        self.asm.Document.BearingLink.ViewObject.OverrideMaterial = True
+        before = self.look()
+        self.edit()
+        self.assertEqual(self.view.getActiveObject("pdbody"), self.box)
+        self.assertNotEqual(self.look()[0], before[0])
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        Gui.runCommand("InContext_Exit")
+        settle()
+        self.assertFalse(Gui.Control.activeDialog())
+        self.assertEqual(self.look(), before)
+
+    def test_exit_restores_a_hidden_part_and_the_old_body(self):
+        self.asm.Document.HousingLink.ViewObject.Visibility = False
+        self.view.setActiveObject("pdbody", self.asm, "BearingLink.")
+        before = self.look()
+        self.edit()
+        self.assertTrue(self.asm.Document.HousingLink.ViewObject.Visibility)
+        Gui.runCommand("InContext_Exit")
+        settle()
+        self.assertEqual(self.look(), before)
+
+    def test_fading_does_not_mark_the_file_as_changed(self):
+        path = os.path.join(self.folder, "saved.FCStd")
+        self.asm.Document.saveAs(path)
+        gui_doc = Gui.getDocument(self.asm.Document.Name)
+        gui_doc.Modified = False
+        self.edit()
+        self.assertFalse(gui_doc.Modified)
+        Gui.runCommand("InContext_Exit")
+        self.assertFalse(gui_doc.Modified)
+
+    def test_failed_entry_restores_everything(self):
+        before = self.look()
+        original = session.Session._fade_others
+
+        def broken(this):
+            original(this)
+            raise RuntimeError("boom")
+
+        session.Session._fade_others = broken
+        try:
+            with self.assertRaises(RuntimeError):
+                session.enter(self.asm, "HousingLink.", self.box)
+        finally:
+            session.Session._fade_others = original
+        self.assertIsNone(session.current)
+        self.assertEqual(self.look()[0], before[0])
+
+    def test_closing_the_document_while_editing(self):
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        App.closeDocument(self.asm.Document.Name)
+        settle(150)
+        self.assertIsNone(session.current)
+        self.assertIsNone(commands.Convert.active)
+
+    def test_entering_from_an_open_assembly(self):
+        gui_doc = Gui.getDocument(self.asm.Document.Name)
+        gui_doc.setEdit(self.asm)
+        self.edit()
+        self.assertIsNotNone(session.current)
+        self.assertIsNone(gui_doc.getInEdit())
+        Gui.runCommand("InContext_Exit")
+        # Not reopened: see Session.enter.
+        self.assertIsNone(gui_doc.getInEdit())
+
+    # --- panel
+
+    def rows(self):
+        settle(300)
+        table = panel._panel.table
+        return [(table.topLevelItem(i).text(0), table.topLevelItem(i).text(1))
+                for i in range(table.topLevelItemCount())]
+
+    def test_panel(self):
+        ref = self.convert_edge()
+        self.close_sketch()
+        show = panel._panel
+        self.assertTrue(show.isVisible())
+        self.assertEqual(self.rows(), [("Bearing", core.UP_TO_DATE)])
+        moved = self.asm.Document.BearingLink
+        moved.Placement = Placement(moved.Placement.Base + Vector(3, 0, 0), moved.Placement.Rotation)
+        commands.recompute(self.box)
+        self.assertEqual(self.rows(), [("Bearing", core.MOVED)])
+        show.table.topLevelItem(0).setSelected(True)
+        show.update_button.click()
+        self.assertEqual(self.rows(), [("Bearing", core.UP_TO_DATE)])
+        show.freeze_button.click()
+        self.assertEqual(self.rows(), [("Bearing", core.FROZEN)])
+        self.assertEqual(show.freeze_button.text(), "Unfreeze")
+        show.freeze_button.click()
+        self.assertEqual(self.rows(), [("Bearing", core.UP_TO_DATE)])
+        show.break_button.click()
+        self.assertEqual(self.rows(), [("Bearing", core.BROKEN)])
+        self.assertFalse(show.freeze_button.isEnabled())
+        self.assertEqual(ref.Support, [])
+        Gui.runCommand("InContext_Exit")
+        settle()
+        self.assertFalse(show.isVisible())
+
+    def test_lost_edge_shows_in_the_panel(self):
+        self.convert_edge()
+        self.close_sketch()
+        chamfer = self.ring.newObject("PartDesign::Chamfer", "Chamfer")
+        ring = self.ring.Document.Ring
+        chamfer.Base = (ring, ["Edge3"])
+        commands.recompute(self.ring, self.box)
+        self.assertEqual(self.rows(), [("Bearing", "Edge lost")])
+
+
+class SeparateFiles(OneFile):
+    split = True
+
+    def test_fading_does_not_mark_the_file_as_changed(self):
+        self.skipTest("same code as with one file")
+
+
+class Nested(GuiBase):
+    """The bearing sits in a sub-assembly that is itself moved."""
+
+    def test_pick_inside_a_subassembly(self):
+        doc = self.asm.Document
+        doc.removeObject("BearingLink")
+        sub = doc.addObject("Assembly::AssemblyObject", "Sub")
+        parts.link(sub, self.ring, "Inner", Placement(Vector(1, 2, 3), Rotation()))
+        outer = parts.link(self.asm, sub, "SubLink")
+        outer.Placement = parts.HOUSING_AT.multiply(parts.BEARING_IN_HOUSING).multiply(
+            Placement(Vector(1, 2, 3), Rotation()).inverse())
+        sub.ViewObject.Visibility = False
+        doc.recompute()
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand("InContext_Convert")
+        self.click(self.on_ring(link="SubLink.Inner."))
+        self.assertEqual(self.problems, [])
+        ref, = core.references(self.box)
+        self.assertEqual(ref.SourcePath, "SubLink.Inner.")
+        circle = self.seat.ExternalGeo[2]
+        self.assertAlmostEqual(circle.Center.x, 5, 5)
+        self.assertAlmostEqual(circle.Center.y, 3, 5)

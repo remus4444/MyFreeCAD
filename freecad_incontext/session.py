@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Entering and leaving a context: active body, fading, restoring."""
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from pivy import coin
+from PySide import QtCore
+
+from . import core
+
+FADE = 0.75
+
+current = None  # the open Session, if any
+listeners = []  # called with no arguments when a session starts or ends
+
+
+def _notify():
+    for listener in list(listeners):
+        listener()
+
+
+def find_part(asm, subname):
+    """(path, body) of the part that a selection inside an assembly is on."""
+    path = ""
+    for name in subname.split("."):
+        if not name:
+            continue
+        path += name + "."
+        obj = core.resolve(asm, path)
+        if obj is None:
+            break
+        if core.is_body(obj):
+            return path, obj
+    return None
+
+
+def selected_part():
+    """(assembly, path, body) from the current selection."""
+    for sel in Gui.Selection.getSelectionEx("", 0):
+        for sub in sel.SubElementNames or ("",):
+            found = find_part(sel.Object, sub)
+            if found:
+                return (sel.Object, *found)
+    return None
+
+
+def edited_sketch():
+    """(assembly, path, sketch) being edited in place, or None.
+
+    The assembly is None if the sketch was opened outside any assembly.
+    """
+    for name in App.listDocuments():
+        doc = Gui.getDocument(name)
+        editing = doc.getInEdit() if doc else None
+        obj = getattr(editing, "Object", None)
+        if not core.is_sketch(obj):
+            continue
+        parent, sub = doc.InEditInfo[:2]
+        parts = sub.split(".")
+        if parent == obj or len(parts) < 3:
+            return None, "", obj
+        return parent, ".".join(parts[:-2]) + ".", obj
+    return None
+
+
+def stop_editing(gui_doc):
+    """Close whatever is open for editing, and its task panel.
+
+    resetEdit leaves the panel behind when a sketch is in another file than the
+    assembly, and then no other sketch can be opened.
+    """
+    gui_doc.resetEdit()
+    # Panels belong to a file. Without one, this asks about the active file.
+    if Gui.Control.activeDialog(gui_doc):
+        Gui.Control.closeDialog(gui_doc)
+
+
+def fade_node():
+    """Makes everything after it see-through and leaves colours alone."""
+    node = coin.SoMaterial()
+    node.transparency.setValue(FADE)
+    for field in (node.ambientColor, node.diffuseColor, node.specularColor,
+                  node.emissiveColor, node.shininess):
+        field.setIgnored(True)
+    node.setOverride(True)
+    return node
+
+
+class Session:
+    """One part being edited in one assembly.
+
+    Fading is done with extra scene nodes, not document properties, so it can
+    never be saved into a file or mark one as changed.
+    """
+
+    def __init__(self, asm, path, body):
+        self.asm, self.path, self.body = asm, path, body
+        self.asm_doc, self.body_doc = asm.Document.Name, body.Document.Name
+        self.view = Gui.getDocument(asm.Document.Name).activeView()
+        self.faded = []
+        self.shown = []
+        self.previous_body = None
+        self.previous_workbench = None
+
+    def enter(self, in_sketch):
+        gui_doc = Gui.getDocument(self.asm_doc)
+        if not in_sketch and gui_doc.getInEdit():
+            # An open assembly is closed here and not reopened by leave().
+            # FreeCAD 26.3 crashes on a workbench switch after an assembly that
+            # was opened twice is closed for good.
+            stop_editing(gui_doc)
+        self.previous_body = self.view.getActiveObject("pdbody", False)
+        self.view.setActiveObject("pdbody", self.asm, self.path)
+        self._show_part()
+        self._fade_others()
+        if not in_sketch:
+            active = Gui.activeWorkbench().name()
+            if active != "PartDesignWorkbench":
+                self.previous_workbench = active
+                Gui.activateWorkbench("PartDesignWorkbench")
+
+    def _show_part(self):
+        path = ""
+        for name in self.path.split(".")[:-1]:
+            path += name + "."
+            obj = self.asm.getSubObject(path, retType=1)
+            if obj and not obj.ViewObject.Visibility:
+                self.shown.append((obj, obj.Document.isTouched()))
+                obj.ViewObject.Visibility = True
+
+    def _fade_others(self):
+        container, path = self.asm, ""
+        for name in self.path.split(".")[:-1]:
+            path += name + "."
+            keep = self.asm.getSubObject(path, retType=1)
+            for obj in getattr(container, "Group", []):
+                if obj != keep:
+                    self._fade(obj)
+            container = core.resolve(self.asm, path)
+        for obj in self.asm.Document.RootObjects:
+            if obj not in (self.asm, self.body) and obj.ViewObject and obj.ViewObject.Visibility:
+                self._fade(obj)
+
+    def _fade(self, obj):
+        root = getattr(obj.ViewObject, "RootNode", None)
+        if root is None or obj.isDerivedFrom("App::Origin"):
+            return
+        node = fade_node()
+        root.insertChild(node, 0)
+        self.faded.append((root, node))
+
+    def leave(self):
+        """Put everything back. Survives documents that are already gone."""
+        for root, node in self.faded:
+            root.removeChild(node)
+        self.faded = []
+        open_docs = App.listDocuments()
+        if self.asm_doc not in open_docs:
+            return
+        gui_doc = Gui.getDocument(self.asm_doc)
+        if gui_doc.getInEdit():
+            stop_editing(gui_doc)
+        for obj, _ in self.shown:
+            try:
+                obj.ViewObject.Visibility = False
+            except ReferenceError:
+                pass
+        self._restore_body()
+        if self.previous_workbench:
+            Gui.activateWorkbench(self.previous_workbench)
+
+    def _restore_body(self):
+        try:
+            if self.previous_body and self.previous_body[0]:
+                body, parent, sub = self.previous_body
+                self.view.setActiveObject("pdbody", parent or body, sub or "")
+            else:
+                self.view.setActiveObject("pdbody", None)
+        except (ReferenceError, RuntimeError):
+            pass  # the view or the old body was closed meanwhile
+
+    def alive(self):
+        docs = App.listDocuments()
+        return self.asm_doc in docs and self.body_doc in docs
+
+
+def enter(asm, path, body, in_sketch=False):
+    global current
+    if current:
+        leave()
+    session = Session(asm, path, body)
+    try:
+        session.enter(in_sketch)
+    except BaseException:
+        session.leave()
+        raise
+    current = session
+    _notify()
+    return session
+
+
+def leave():
+    global current
+    session, current = current, None
+    if session:
+        try:
+            session.leave()
+        finally:
+            _notify()
+
+
+def show_dependents(sketch):
+    """Bring back other parts that Sketcher hid because they need this sketch.
+
+    They should be faded and pickable, not gone. Sketcher notes what it hid and
+    still restores that when the sketch closes.
+    """
+    hidden = getattr(getattr(sketch.ViewObject, "TempoVis", None), "data", None) or {}
+    for key, detail in hidden.items():
+        if key[0] != "SDVProperty" or getattr(detail, "data", None) is not True:
+            continue
+        name, _, prop = key[2].partition(".")
+        doc = App.listDocuments().get(key[1])
+        obj = doc.getObject(name) if doc else None
+        if prop == "Visibility" and obj and obj != sketch and core.body_of(obj) != current.body:
+            obj.ViewObject.Visibility = True
+
+
+class _GuiObserver:
+    def slotInEdit(self, view_provider):
+        obj = getattr(view_provider, "Object", None)
+        if current and core.is_sketch(obj) and core.body_of(obj) == current.body:
+            show_dependents(obj)
+
+    def slotDeletedDocument(self, doc):
+        name = doc.Document.Name
+        if current and name in (current.asm_doc, current.body_doc):
+            closing_assembly = name == current.asm_doc
+            if closing_assembly:
+                current.asm_doc = ""  # already on its way out
+            leave()
+
+
+_observer = _GuiObserver()
+
+
+def _finish_feature():
+    """Close a feature whose panel is already closed.
+
+    OK in a feature's panel ends the edit in the part's file. The edit was
+    opened in the assembly's file, and stays open there with the part hidden.
+    """
+    global _idle
+    gui_doc = Gui.getDocument(current.asm_doc) if current and current.asm_doc else None
+    stuck = (
+        gui_doc and current.body_doc != current.asm_doc
+        and gui_doc.getInEdit() and not Gui.Control.activeDialog(gui_doc))
+    # Seen twice in a row, so that a panel about to open is left alone.
+    if stuck and _idle:
+        gui_doc.resetEdit()
+    _idle = stuck and not _idle
+
+
+_idle = False
+_timer = None
+
+
+def install():
+    global _timer
+    Gui.addDocumentObserver(_observer)
+    _timer = QtCore.QTimer(Gui.getMainWindow())
+    _timer.timeout.connect(_finish_feature)
+    _timer.start(200)
