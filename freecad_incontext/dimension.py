@@ -365,23 +365,10 @@ class _GuiObserver:
             QtCore.QTimer.singleShot(0, stop)
 
 
-class _AppObserver:
-    def slotUndoDocument(self, doc):
-        """FreeCAD keeps undone lines and guides selected, and its Dimension tool
-        crashes when it starts with one of those."""
-        _, _, sketch = session.edited_sketch() or (None, "", None)
-        if sketch and sketch.Document == doc:
-            Gui.Selection.clearSelection()
-
-    slotRedoDocument = slotUndoDocument
-
-
 _observer = _GuiObserver()
-_app_observer = _AppObserver()
 
 
 def install(explain, stop_others):
     global _explain, _stop_others
     _explain, _stop_others = explain, stop_others
     Gui.addDocumentObserver(_observer)
-    core.App.addDocumentObserver(_app_observer)
