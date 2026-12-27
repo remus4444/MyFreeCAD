@@ -729,6 +729,16 @@ class OneFile(GuiBase):
         self.assertIsNotNone(session.edited_sketch())
         self.check_untouched()
 
+    def test_text_snaps_to_another_part(self):
+        """FreeCAD writes the text into the active file, not the sketch's."""
+        self.in_sketch()
+        self.draw("Sketcher_CreateText", self.on_ring(), self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertGreater(len(self.seat.Geometry), 10)
+        self.assertEqual(self.seat.MalformedConstraints, [])
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 1, 0)])
+        self.assertEqual(App.ActiveDocument, self.asm.Document)
+
     def test_undo_a_snapped_polyline(self):
         """The polyline tool keeps one undo step open. The link belongs to it."""
         self.in_sketch()
