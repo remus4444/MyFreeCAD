@@ -7,12 +7,14 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, dimension, picker, session, snapping
+from . import core, create, dimension, picker, session, snapping
 from .dimension import say
 
 ICONS = os.path.join(os.path.dirname(__file__), "resources", "icons")
 COMMANDS = [
     "InContext_Edit",
+    "InContext_NewPart",
+    "InContext_Layout",
     "InContext_Convert",
     "InContext_Dimension",
     "InContext_UpdatePosition",
@@ -70,6 +72,33 @@ class Edit(Command):
         say(f"Editing {body.Label} in {asm.Label}")
 
 
+class NewPart(Command):
+    text = "New Part"
+    tip = (
+        "Make a new part inside the assembly. Pick a flat face or a plane for its first sketch, "
+        "or click empty space for the assembly's origin."
+    )
+    pixmap = "newpart"
+
+    def IsActive(self):
+        return bool(App.listDocuments()) and session.edited_sketch() is None
+
+    def run(self):
+        create.start_new_part()
+
+
+class Layout(NewPart):
+    text = "Layout Sketch"
+    tip = (
+        "Draw a sketch in the assembly itself that drives its parts. Convert its lines in each "
+        "part; changing a dimension here then changes them all."
+    )
+    pixmap = "layout"
+
+    def run(self):
+        create.layout()
+
+
 class Convert(Command):
     text = "Convert Entities"
     tip = (
@@ -95,6 +124,11 @@ class Convert(Command):
             return
         asm, path, sketch = session.edited_sketch()
         body = core.body_of(sketch)
+        if create.is_layout(sketch):
+            raise core.InContextError(
+                "This sketch is in the assembly, for the parts to follow. It cannot follow a part "
+                "itself. Convert its lines in the sketch of a part."
+            )
         if asm is None or body is None:
             raise core.InContextError(
                 "Open this sketch from the assembly: select the part there and press "
@@ -248,9 +282,10 @@ _watcher = _SketchWatcher()
 
 
 def install():
-    classes = (Edit, Convert, Dimension, UpdatePosition, References, Exit)
+    classes = (Edit, NewPart, Layout, Convert, Dimension, UpdatePosition, References, Exit)
     for name, command in zip(COMMANDS, classes):
         Gui.addCommand(name, command())
     Gui.addDocumentObserver(_watcher)
+    create.install()
     dimension.install(lambda error: explain(error), lambda: (Convert.stop(), snapping.stop()))
     snapping.install(lambda: (Convert.stop(), dimension.stop()))
