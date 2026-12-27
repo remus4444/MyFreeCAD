@@ -1033,6 +1033,19 @@ class OneFile(GuiBase):
         self.assertEqual(self.seat.MalformedConstraints, [])
         self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
 
+    def test_polyline_after_a_cancelled_line(self):
+        """The polyline tool has its undo step open while the line tool ends."""
+        self.in_sketch()
+        for points in ((), (self.on_box(-20, -20), self.on_box(20, -20))):
+            self.draw("Sketcher_CreateLine", self.on_ring())
+            self.draw("Sketcher_CreatePolyline", *points)
+            self.finish_drawing()
+            settle(300)
+            self.assertEqual(core.references(self.box), [])
+            self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(len(self.seat.Geometry), 1)
+        self.assertIn("Add sketch polyline", self.box.Document.UndoNames)
+
     def test_no_snapping_without_auto_constraints(self):
         self.in_sketch()
         self.seat.ViewObject.Autoconstraints = False

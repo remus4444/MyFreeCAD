@@ -73,6 +73,18 @@ class Helper(picker.Picker):
         try:
             if self.hovered:
                 Gui.Selection.clearPreselection()
+        except (ReferenceError, RuntimeError):
+            return  # the file was closed
+        self.clean()
+
+    def clean(self):
+        """Take out what was linked and is not used."""
+        try:
+            if self.sketch.Document.getBookedTransactionID():
+                # The next tool has its undo step open. If that tool is cancelled,
+                # what is taken out now would come back.
+                QtCore.QTimer.singleShot(200, lambda: self.clean())  # keeps self alive
+                return
             self.tidy()
             self.take_back()
             remove_unused(self.sketch, self.guides, self.links)
@@ -230,9 +242,8 @@ class Helper(picker.Picker):
         self._check(path, source)
         # Some tools, like polylines, open an undo step when they start. Then
         # this belongs to it. A step of its own would close theirs.
-        count = doc.UndoCount
-        step = contextlib.nullcontext() if doc.getBookedTransactionID() else \
-            core.transaction(self.step, doc)
+        count, booked = doc.UndoCount, doc.getBookedTransactionID()
+        step = contextlib.nullcontext() if booked else core.transaction(self.step, doc)
         with step:
             if path:
                 known = core.references(body)
@@ -250,7 +261,7 @@ class Helper(picker.Picker):
             if added:
                 self.guides.append((source, element))
                 doc.recompute()
-        self.steps += doc.UndoCount > count
+        self.steps += not booked and doc.UndoCount > count
         return source, element
 
     def pick(self, subname):
