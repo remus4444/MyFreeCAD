@@ -4,7 +4,7 @@
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import commands
+from . import commands, session, settings
 
 WORKBENCHES = {"PartDesignWorkbench", "SketcherWorkbench", "AssemblyWorkbench"}
 _toolbar = None
@@ -22,10 +22,11 @@ class Toolbar(QtWidgets.QToolBar):
             info = Gui.Command.get(name).getInfo()
             action = QtGui.QAction(QtGui.QIcon(info["pixmap"]), info["menuText"], self)
             action.setToolTip(f"<b>{info['menuText']}</b><br>{info['toolTip']}")
-            action.setCheckable(name == "InContext_Convert")
+            action.setCheckable(commands.COMMAND_OBJECTS[name].is_on() is not None)
             action.triggered.connect(lambda _=False, n=name: self.run(n))
             self.addAction(action)
             self.buttons[name] = action
+        self._add_fades()
         timer = QtCore.QTimer(self)
         timer.timeout.connect(self.refresh)
         timer.start(300)
@@ -40,7 +41,29 @@ class Toolbar(QtWidgets.QToolBar):
             return
         for name, action in self.buttons.items():
             action.setEnabled(Gui.isCommandActive(name))
-        self.buttons["InContext_Convert"].setChecked(commands.Convert.active is not None)
+            if action.isCheckable():
+                action.setChecked(commands.COMMAND_OBJECTS[name].is_on())
+
+    def _add_fades(self):
+        """The little arrow at Edit in Context: how see-through other parts get."""
+        menu = QtWidgets.QMenu(self)
+        menu.addSection("Other parts")
+        group = QtGui.QActionGroup(menu)
+        for text, percent in settings.FADES:
+            choice = menu.addAction(text)
+            choice.setCheckable(True)
+            choice.setChecked(round(settings.fade() * 100) == percent)
+            choice.triggered.connect(lambda _=False, p=percent: self._set_fade(p))
+            group.addAction(choice)
+        edit = self.buttons["InContext_Edit"]
+        edit.setMenu(menu)
+        self.widgetForAction(edit).setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+
+    @staticmethod
+    def _set_fade(percent):
+        settings.set_fade(percent)
+        if session.current:
+            session.current.refade()
 
 
 def _show():

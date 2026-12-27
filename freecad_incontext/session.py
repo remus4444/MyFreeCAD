@@ -6,9 +6,7 @@ import FreeCADGui as Gui
 from pivy import coin
 from PySide import QtCore
 
-from . import core
-
-FADE = 0.75
+from . import core, settings
 
 current = None  # the open Session, if any
 listeners = []  # called with no arguments when a session starts or ends
@@ -85,7 +83,7 @@ def stop_editing(gui_doc):
 def fade_node():
     """Makes everything after it see-through and leaves colours alone."""
     node = coin.SoMaterial()
-    node.transparency.setValue(FADE)
+    node.transparency.setValue(settings.fade())
     for field in (node.ambientColor, node.diffuseColor, node.specularColor,
                   node.emissiveColor, node.shininess):
         field.setIgnored(True)
@@ -155,6 +153,10 @@ class Session:
         node = fade_node()
         root.insertChild(node, 0)
         self.faded.append((root, node))
+
+    def refade(self):
+        for _, node in self.faded:
+            node.transparency.setValue(settings.fade())
 
     def leave(self):
         """Put everything back. Survives documents that are already gone."""

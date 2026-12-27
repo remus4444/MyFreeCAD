@@ -16,7 +16,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, picker, session
+from . import core, picker, session, settings
 from .dimension import say
 
 ASSEMBLY = "Assembly::AssemblyObject"
@@ -476,7 +476,8 @@ def new_part(spot, name):
             else:
                 body.ViewObject.Visibility = False  # seen through the link
             link = _link(spot, body, name)
-            _hold(spot, link)
+            if settings.linking():  # else it is only put there, and can be moved
+                _hold(spot, link)
             owner.Document.recompute()
             spot.asm.Document.recompute()
             where = _path_of(spot, link)

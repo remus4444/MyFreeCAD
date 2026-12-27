@@ -7,7 +7,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, create, dimension, picker, session, snapping
+from . import core, create, dimension, picker, session, settings, snapping, upto
 from .dimension import say
 
 ICONS = os.path.join(os.path.dirname(__file__), "resources", "icons")
@@ -17,6 +17,7 @@ COMMANDS = [
     "InContext_Layout",
     "InContext_Convert",
     "InContext_Dimension",
+    "InContext_NoReferences",
     "InContext_UpdatePosition",
     "InContext_References",
     "InContext_Exit",
@@ -50,6 +51,9 @@ class Command:
     def IsActive(self):
         return bool(App.listDocuments())
 
+    def is_on(self):
+        """Whether its button stays pressed. None for an ordinary button."""
+
     def Activated(self, *_):
         try:
             self.run()
@@ -59,11 +63,20 @@ class Command:
 
 class Edit(Command):
     text = "Edit in Context"
-    tip = "Edit the selected part inside the assembly. Other parts fade but can still be picked."
+    tip = (
+        "Edit the selected part inside the assembly. Other parts fade but can still be picked. "
+        "Press again to go back to the assembly."
+    )
     pixmap = "edit"
+
+    def is_on(self):
+        return session.current is not None
 
     def run(self):
         found = session.selected_part()
+        if session.current and (not found or found[2] == session.current.body):
+            Exit().run()
+            return
         if not found:
             raise core.InContextError("Select a Part Design part inside an assembly first.")
         asm, path, body = found
@@ -83,17 +96,21 @@ class NewPart(Command):
     def IsActive(self):
         return bool(App.listDocuments()) and session.edited_sketch() is None
 
+    def is_on(self):
+        return create.SpotPicker.active is not None
+
     def run(self):
         create.start_new_part()
 
 
-class Layout(NewPart):
+class Layout(Command):
     text = "Layout Sketch"
     tip = (
         "Draw a sketch in the assembly itself that drives its parts. Convert its lines in each "
         "part; changing a dimension here then changes them all."
     )
     pixmap = "layout"
+    IsActive = NewPart.IsActive
 
     def run(self):
         create.layout()
@@ -112,6 +129,9 @@ class Convert(Command):
 
     def IsActive(self):
         return session.edited_sketch() is not None
+
+    def is_on(self):
+        return Convert.active is not None
 
     @classmethod
     def stop(cls):
@@ -157,7 +177,8 @@ class Convert(Command):
         except core.InContextError as error:
             say(str(error))
             return
-        say(f"Link to {core.name_of(found[1])}, {found[2]}" if found else Convert.hint)
+        verb = "Link to" if settings.linking() else "Copy from"
+        say(f"{verb} {core.name_of(found[1])}, {found[2]}" if found else Convert.hint)
 
     @staticmethod
     def stopped():
@@ -171,6 +192,12 @@ class Convert(Command):
             if not found:
                 return
             source_path, source, element = found
+            if not settings.linking():
+                core.copy_to_sketch(
+                    sketch, asm, body, path, source, source_path, element, construction=guide)
+                recompute(body)
+                say(f"Copied from {core.name_of(source)}, not linked")
+                return
             with core.transaction("Convert Entities", body.Document):
                 ref = core.add_reference(asm, body, path, source, source_path)
                 added = core.add_to_sketch(sketch, ref, element, defining=not guide)
@@ -195,6 +222,26 @@ class Dimension(Command):
         Convert.stop()
         Gui.runCommand(dimension.TOOL)
         dimension.begin_soon()
+
+
+class NoReferences(Command):
+    text = "No External References"
+    tip = (
+        "While this is on, geometry of other parts is copied and snapped to, but not linked. "
+        "It will not follow the other part."
+    )
+    pixmap = "norefs"
+
+    def IsActive(self):
+        return True
+
+    def is_on(self):
+        return not settings.linking()
+
+    def run(self):
+        settings.set_linking(not settings.linking())
+        say("New geometry is linked to other parts" if settings.linking()
+            else "New geometry is not linked to other parts")
 
 
 class UpdatePosition(Command):
@@ -281,11 +328,17 @@ class _SketchWatcher:
 _watcher = _SketchWatcher()
 
 
+COMMAND_OBJECTS = {}
+
+
 def install():
-    classes = (Edit, NewPart, Layout, Convert, Dimension, UpdatePosition, References, Exit)
+    classes = (Edit, NewPart, Layout, Convert, Dimension, NoReferences, UpdatePosition,
+               References, Exit)
     for name, command in zip(COMMANDS, classes):
-        Gui.addCommand(name, command())
+        COMMAND_OBJECTS[name] = command()
+        Gui.addCommand(name, COMMAND_OBJECTS[name])
     Gui.addDocumentObserver(_watcher)
     create.install()
     dimension.install(lambda error: explain(error), lambda: (Convert.stop(), snapping.stop()))
+    upto.install(lambda error: explain(error))
     snapping.install(lambda: (Convert.stop(), dimension.stop()))

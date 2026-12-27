@@ -13,7 +13,7 @@ import Part
 import parts
 import Sketcher
 import test_gui
-from freecad_incontext import commands, core, create, session
+from freecad_incontext import commands, core, create, session, settings
 from test_gui import settle, wait_for_camera
 
 setUpModule, tearDownModule = test_gui.setUpModule, test_gui.tearDownModule
@@ -234,6 +234,24 @@ class OneFile(Base):
             self.assertIsNone(session.current)
             self.assertEqual(self.counts(), before)
             self.assertEqual(sorted(os.listdir(self.folder)), files)
+
+    def test_no_external_references(self):
+        """The part is put on the face, and nothing holds it there."""
+        joints = len(parts.joints(self.asm).Group)
+        settings.set_linking(False)
+        self.addCleanup(settings.set_linking, True)
+        link = self.new_part("HousingLink." + flat_face(self.box, 15))
+        there = parts.HOUSING_AT.multiply(Placement(Vector(0, 0, 15), Rotation()))
+        self.assert_same_place(link.Placement, there)
+        self.assertIsNotNone(session.edited_sketch())
+        self.assertEqual(core.references(session.current.body), [])
+        session.leave()
+        self.new_part(plane(self.asm.Origin, "XY_Plane"))
+        session.leave()
+        self.assertEqual(len(parts.joints(self.asm).Group), joints)
+        self.house.Placement = Placement()
+        self.doc.recompute()
+        self.assert_same_place(link.Placement, there)
 
     def test_it_stays_on_the_face(self):
         link = self.new_part("HousingLink." + flat_face(self.box, 15))

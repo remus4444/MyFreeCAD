@@ -13,7 +13,7 @@ import contextlib
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, picker, session
+from . import core, picker, session, settings
 
 TOOL = "Sketcher_Dimension"
 GROUP = "Sketcher_CompDimensionTools"
@@ -140,7 +140,8 @@ class Helper(picker.Picker):
 
     def _describe(self, subname):
         try:
-            _, source, element = self._source(subname)
+            path, source, element = self._source(subname)
+            self._check(path, source)
         except core.InContextError as error:
             return str(error)
         return f"Dimension to {core.name_of(source)}, {element}"
@@ -164,6 +165,14 @@ class Helper(picker.Picker):
 
     # --- linking
 
+    def _check(self, path, source):
+        """Raise if the edited part cannot be linked to this source."""
+        if path:
+            core.check_loop(core.body_of(self.sketch), source)
+            if not settings.linking():
+                raise core.InContextError(
+                    "No External References is on. Turn it off to link to other parts.")
+
     def _source(self, subname):
         """(path, object, element). The path is empty for the edited part."""
         if not subname.startswith(self.asm_path):
@@ -185,8 +194,7 @@ class Helper(picker.Picker):
         doc = self.sketch.Document
         body = core.body_of(self.sketch)
         path, source, element = self._source(subname)
-        if path:
-            core.check_loop(body, source)
+        self._check(path, source)
         # Some tools, like polylines, open an undo step when they start. Then
         # this belongs to it. A step of its own would close theirs.
         step = contextlib.nullcontext() if doc.getBookedTransactionID() else \
@@ -214,8 +222,7 @@ class Helper(picker.Picker):
         doc = self.sketch.Document
         try:
             path, source, _ = self._source(subname)
-            if path:
-                core.check_loop(core.body_of(self.sketch), source)
+            self._check(path, source)
         except core.InContextError as error:
             _explain(error)
             return
@@ -238,16 +245,13 @@ def remove_unused(sketch, guides, links):
     links = [ref for ref in links if core.exists(ref)]
     unused = [g for g in guides if core.exists(g[0]) and core.is_unused_external(sketch, *g)]
 
-    def is_idle(ref):
-        return all(user == core.body_of(ref) for user in ref.InList)
-
-    if not unused and not any(map(is_idle, links)):
+    if not unused and not any(map(core.is_idle, links)):
         return
     doc = sketch.Document
     with core.transaction("Remove unused links", doc):
         for source, element in unused:
             core.remove_external(sketch, source, element)
-        for ref in filter(is_idle, links):
+        for ref in filter(core.is_idle, links):
             doc.removeObject(ref.Name)
         doc.recompute()
 

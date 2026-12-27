@@ -12,13 +12,14 @@ import unittest
 
 import FreeCAD as App
 import FreeCADGui as Gui
+import Part
 from FreeCAD import Placement, Rotation, Vector
 from PySide import QtCore, QtGui, QtWidgets
 from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
-import Part
 import parts
-from freecad_incontext import colors, commands, core, dimension, panel, session, snapping
+from freecad_incontext import (
+    colors, commands, core, corner, dimension, menu, panel, session, settings, snapping, toolbar)
 
 
 def settle(ms=60):
@@ -566,6 +567,213 @@ class OneFile(GuiBase):
         self.assertEqual(len(self.ring.Document.Objects), count)
         self.assertIsNotNone(dimension.active)
 
+    # --- entering, leaving and choices
+
+    def test_edit_button_toggles(self):
+        self.edit()
+        button = toolbar._toolbar.buttons["InContext_Edit"]
+        toolbar._toolbar.refresh()
+        self.assertTrue(button.isChecked())
+        self.edit("BearingLink.")  # another part: switch to it
+        self.assertEqual(session.current.body, self.ring)
+        self.edit("BearingLink.")
+        self.assertIsNone(session.current)
+        self.edit()
+        Gui.Selection.clearSelection()
+        Gui.runCommand("InContext_Edit")
+        self.assertIsNone(session.current)
+        toolbar._toolbar.refresh()
+        self.assertFalse(button.isChecked())
+
+    def test_corner_leaves_the_sketch_and_then_the_part(self):
+        self.edit()
+        self.assertEqual(corner._corner.button.text(), "Exit Part")
+        self.assertIn("Housing", corner._corner.label.text())
+        self.open_sketch()
+        settle(300)
+        self.assertEqual(corner._corner.button.text(), "Exit Sketch")
+        corner._corner.button.click()
+        settle(400)
+        self.assertIsNone(session.edited_sketch())
+        self.assertIsNotNone(session.current)
+        self.assertEqual(corner._corner.button.text(), "Exit Part")
+        corner._corner.button.click()
+        settle(150)
+        self.assertIsNone(session.current)
+        self.assertIsNone(corner._corner)
+
+    def test_right_click_entries(self):
+        def entries():
+            return [e["insert"] for e in menu._manipulator.modifyContextMenu("View")]
+
+        Gui.Selection.clearSelection()
+        self.assertEqual(entries(), [])
+        Gui.Selection.addSelection(self.asm.Document.Name, self.asm.Name, "HousingLink.")
+        self.assertEqual(entries(), ["InContext_Edit"])
+        self.edit()
+        self.assertEqual(entries(), ["InContext_Exit"])
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(self.asm.Document.Name, self.asm.Name, "BearingLink.")
+        self.assertEqual(entries(), ["InContext_Edit", "InContext_Exit"])
+
+    def test_transparency_choice(self):
+        self.edit()
+        node = session.current.faded[0][1]
+        try:
+            toolbar._toolbar._set_fade(50)
+            self.assertAlmostEqual(node.transparency[0], 0.5, 5)
+            self.edit()
+            self.edit()
+            self.assertAlmostEqual(session.current.faded[0][1].transparency[0], 0.5, 5)
+        finally:
+            toolbar._toolbar._set_fade(75)
+
+    def test_no_external_references(self):
+        self.in_sketch()
+        Gui.runCommand("InContext_NoReferences")
+        try:
+            Gui.runCommand("InContext_Convert")
+            self.click(self.on_ring())
+            self.assertEqual(self.hover_text, "Copy from Bearing, Edge3")
+            self.click(self.on_ring())  # not a second one on top
+            commands.Convert.stop()
+            self.assertEqual(self.seat.GeometryCount, 1)
+            self.assertAlmostEqual(self.seat.Geometry[0].Radius, 16, 5)
+            self.assertFalse(self.seat.getConstruction(0))
+            self.draw("Sketcher_CreateLine", self.on_ring(radius=10, angle=2),
+                      self.on_box(-20, -20))
+            self.finish_drawing()
+            start = self.seat.Geometry[1].StartPoint
+            self.assertAlmostEqual(start.distanceToPoint(Vector(5, 3, 0)), 10, 0)
+            self.assertEqual(self.seat.ExternalGeometry, [])
+            self.assertEqual(core.references(self.box), [])
+            Gui.runCommand("InContext_Dimension")
+            settle()
+            self.click(self.on_ring(radius=10))
+            self.assertIn("No External References", self.problems.pop())
+            self.assertEqual(core.references(self.box), [])
+        finally:
+            Gui.runCommand("InContext_NoReferences")
+        self.assertTrue(settings.linking())
+
+    def test_panel_lists_every_part(self):
+        self.convert_edge()
+        session.leave()
+        Gui.Selection.clearSelection()
+        view = panel._get()
+        view.show()
+        view.refresh()
+        part, = (view.table.topLevelItem(i) for i in range(view.table.topLevelItemCount()))
+        self.assertEqual((part.text(0), part.childCount()), ("Housing", 1))
+        row = part.child(0)
+        self.assertEqual((row.text(0), row.text(1)), ("Bearing", core.UP_TO_DATE))
+        view.show_source(row)
+        self.assertEqual(session.selected_part()[2], self.ring)
+        view.hide()
+
+    # --- features made in context
+
+    def feature(self, command, element="Seat."):
+        """Start a feature on something of the edited part. Returns its undo file."""
+        doc = self.box.Document
+        if not self.seat.Geometry:
+            self.seat.addGeometry(Part.Circle(Vector(-15, -15, 0), Vector(0, 0, 1), 5))
+            doc.recompute()
+        self.edit()
+        doc.clearUndos()
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(
+            self.asm.Document.Name, self.asm.Name, "HousingLink." + element)
+        Gui.runCommand(command)
+        settle(400)
+        return doc
+
+    def up_to_face(self):
+        """Set the open dialog to Up to face, and wait for a face."""
+        mode = next(w for w in Gui.getMainWindow().findChildren(QtWidgets.QComboBox)
+                    if w.objectName() == "changeMode" and w.isVisible())
+        mode.setCurrentIndex(mode.findText("Up to face"))
+        settle(500)
+        self.view.viewIsometric()
+        settle(150)
+
+    def names(self):
+        return [obj.Name for obj in self.box.Group]
+
+    def test_cancel_removes_the_feature(self):
+        before = self.names()
+        for command, element in (("PartDesign_Pad", "Seat."), ("PartDesign_Fillet", "BlockPad.Edge5")):
+            doc = self.feature(command, element)
+            self.assertNotEqual(self.names(), before)
+            self.press("Cancel")
+            settle(500)
+            self.assertEqual(self.names(), before)
+            self.assertEqual(doc.UndoNames, [])
+            session.leave()
+
+    def test_leaving_with_a_feature_open_ends_its_step(self):
+        doc = self.feature("PartDesign_Pad")
+        session.leave()
+        settle(300)
+        self.assertEqual(doc.UndoNames, ["Make Pad"])
+        self.assertEqual(doc.getBookedTransactionID(), 0)
+        self.assertEqual(self.asm.Document.getBookedTransactionID(), 0)
+
+    def test_feature_is_one_undo_step(self):
+        before = self.names()
+        doc = self.feature("PartDesign_Pocket")
+        self.press("OK")
+        settle(500)
+        self.assertEqual(doc.UndoNames, ["Make Pocket"])
+        self.assertEqual(doc.getBookedTransactionID(), 0)
+        doc.undo()
+        settle()
+        self.assertEqual(self.names(), before)
+        doc.redo()
+        settle()
+        self.assertIn("Pocket", self.names())
+        self.assertTrue(self.box.Tip.isValid())
+
+    def test_pad_up_to_a_face_of_another_part(self):
+        doc = self.feature("PartDesign_Pad")
+        self.up_to_face()
+        self.click(self.on_ring(radius=13, angle=0.5, z=7))
+        self.assertEqual(self.hover_text, "Up to Bearing, Face4")
+        self.press("OK")
+        settle(500)
+        self.assertEqual(doc.UndoNames, ["Make Pad"])
+        self.assertAlmostEqual(self.box.Shape.BoundBox.ZMax, 22, 5)
+        ring = next(o for o in self.ring.Group if o.TypeId == "PartDesign::Pad")
+        ring.Length = 10
+        commands.recompute(self.ring)
+        settle(300)
+        self.assertAlmostEqual(self.box.Shape.BoundBox.ZMax, 25, 5)
+        doc.undo()
+
+    def test_cancel_up_to_a_face_leaves_no_link(self):
+        before = self.names()
+        self.feature("PartDesign_Pad")
+        self.up_to_face()
+        self.click(self.on_ring(radius=13, angle=0.5, z=7))
+        self.assertEqual(len(core.references(self.box)), 1)
+        self.press("Cancel")
+        settle(500)
+        self.assertEqual(self.names(), before)
+        self.assertEqual(core.references(self.box), [])
+
+    def test_up_to_a_face_without_external_references(self):
+        self.feature("PartDesign_Pad")
+        self.up_to_face()
+        settings.set_linking(False)
+        try:
+            self.click(self.on_ring(radius=13, angle=0.5, z=7))
+            self.assertIn("No External References", self.problems.pop())
+            self.assertEqual(core.references(self.box), [])
+        finally:
+            settings.set_linking(True)
+            self.press("Cancel")
+            settle(500)
+
     # --- drawing tools
 
     def draw(self, tool, *points):
@@ -693,6 +901,20 @@ class OneFile(GuiBase):
         self.draw("Sketcher_CreateCircle", self.on_ring(), self.on_box(20, -15))
         self.finish_drawing()
         self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
+
+    def test_circle_snaps_to_the_center_of_a_round_edge(self):
+        self.in_sketch()
+        middle = self.on_ring(radius=0)
+        self.draw("Sketcher_CreateCircle")
+        self.hover(self.on_screen(middle))
+        self.assertIsNone(snapping.active.hovered)  # not before its edge was touched
+        self.hover(self.on_screen(self.on_ring()))
+        self.click(middle)
+        self.assertEqual(self.hover_text, "Snap to the center of Bearing, Edge3")
+        self.click(self.on_box(20, -15))
+        self.finish_drawing()
+        self.assertIn(("Coincident", 0, 3, 3), self.snaps())
+        self.assertLess(self.seat.Geometry[0].Center.distanceToPoint(Vector(5, 3, 0)), 1e-5)
 
     def test_undo_a_snapped_line(self):
         self.in_sketch()
