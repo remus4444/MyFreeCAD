@@ -19,12 +19,22 @@ The **In-Context** toolbar shows up in Part Design, Sketcher and Assembly.
 
 | Button | What it does |
 |---|---|
-| Edit in Context | Edits the selected part in place. Other parts fade but can still be picked. |
+| Edit in Context | Edits the selected part in place. Other parts fade but can still be picked. Press again to go back. |
+| New Part | Makes a new part on a face you click, with its first sketch open. |
+| Layout Sketch | Opens a sketch in the assembly that drives its parts. |
 | Convert Entities | With a sketch open, click edges, faces or points of other parts to link them. |
 | Smart Dimension | With a sketch open, dimension it straight to edges or points of any part. |
+| No External References | While pressed, geometry of other parts is copied or snapped to, but not linked. |
 | Update Position | Moves the links to where the other parts are now. |
 | References | Shows what the part depends on. Update, freeze or break each link. |
 | Exit Context | Puts the view back as it was. |
+
+While you edit a part in context:
+
+- FreeCAD's drawing tools **snap to other parts**, also to the centres of round edges, and add the constraint by themselves.
+- Sketch lines are **blue until they are defined, then black**. The little arrow at Edit in Context switches that off.
+- Pads and pockets can go **up to a face of another part**.
+- A label in the 3D view says what you are editing and has a button to leave.
 
 **[Illustrated manual](docs/MANUAL.md)**: every step with pictures.
 
@@ -42,7 +52,7 @@ Copy `examples/Arm` somewhere first, then open `Arm.FCStd`. A bearing sits 1 mm 
 
 ## One sketch that drives everything
 
-You can link to a sketch in the assembly too. Draw the layout there, then edit each part in context and convert the lines it needs. Change a dimension in the layout and every part follows. `examples/FourBar` is a finished four-bar made this way: open `FourBar.FCStd`, edit the sketch *Driving* and change a length.
+You can link to a sketch in the assembly too. Press **Layout Sketch** and draw the layout, then edit each part in context and convert the lines it needs. Change a dimension in the layout and every part follows. `examples/FourBar` is a finished four-bar made this way: open `FourBar.FCStd`, edit the sketch *Driving* and change a length.
 
 ## Good to know
 
@@ -56,8 +66,10 @@ You can link to a sketch in the assembly too. Draw the layout there, then edit e
 
 ## Known limits
 
-- If the assembly was open for editing, Exit Context leaves it closed. Opening it a second time can crash FreeCAD 26.3, with or without this addon.
-- When a part is in its own file, the undo keys work on that part while you edit it in context. The undo button in FreeCAD's toolbar only looks at the assembly.
+- FreeCAD 26.3 crashes if an assembly was opened for editing more than once, its file is closed and the workbench changes. This addon prevents that. In that one case, other addons may not notice workbench changes until you restart FreeCAD.
+- If a part made with New Part moves along with its face, its links to that part say *Moved* until you press Update Position.
+- When a part is in its own file, *Undo* in FreeCAD's Edit menu only looks at the assembly. The undo keys and the undo button work on the part.
+- Smart Dimension and the drawing tools cannot use an edge that is hidden behind another part. Hide that part first.
 
 ## Tests
 

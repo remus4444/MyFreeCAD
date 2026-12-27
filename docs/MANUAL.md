@@ -4,7 +4,7 @@ Edit a part while you see the rest of the assembly, and link its sketches to the
 
 > **The one rule.** If a part you linked to changes *size*, your part follows. If it only *moves*, your part stays as it is until you press **Update Position**.
 
-**Contents:** [The toolbar](#the-toolbar) · [First part](#your-first-in-context-part) · [Dimensions to other parts](#dimensions-to-other-parts) · [Changing a size](#changing-a-size) · [Moving the assembly](#moving-the-assembly) · [One sketch that drives everything](#one-sketch-that-drives-everything) · [References panel](#the-references-panel) · [Circular references](#circular-references) · [When something goes wrong](#when-something-goes-wrong)
+**Contents:** [The toolbar](#the-toolbar) · [First part](#your-first-in-context-part) · [While you edit](#while-you-edit-a-part) · [Drawing on other parts](#drawing-on-other-parts) · [Dimensions to other parts](#dimensions-to-other-parts) · [Up to another part](#pads-and-pockets-up-to-another-part) · [A new part in the assembly](#a-new-part-in-the-assembly) · [Changing a size](#changing-a-size) · [Moving the assembly](#moving-the-assembly) · [One sketch that drives everything](#one-sketch-that-drives-everything) · [Working without links](#working-without-links) · [References panel](#the-references-panel) · [Circular references](#circular-references) · [When something goes wrong](#when-something-goes-wrong)
 
 To install, see the [README](../README.md#install).
 
@@ -12,16 +12,19 @@ To install, see the [README](../README.md#install).
 
 It shows up in the Assembly, Part Design and Sketcher workbenches.
 
-![The In-Context toolbar with its six buttons numbered](images/toolbar.png)
+![The In-Context toolbar with its nine buttons numbered](images/toolbar.png)
 
 | | Button | What it does |
 |---|---|---|
-| 1 | **Edit in Context** | Edits the selected part where it sits in the assembly |
-| 2 | **Convert Entities** | Links edges, faces or points of other parts into your sketch |
-| 3 | **Smart Dimension** | Dimensions your sketch to edges and points of any part |
-| 4 | **Update Position** | Moves the links to where the other parts are now |
-| 5 | **References** | Shows what the part depends on |
-| 6 | **Exit Context** | Goes back to the assembly |
+| 1 | **Edit in Context** | Edits the selected part where it sits in the assembly. Press again to go back |
+| 2 | **New Part** | Makes a new part on a face of another one |
+| 3 | **Layout Sketch** | Opens a sketch in the assembly that drives its parts |
+| 4 | **Convert Entities** | Links edges, faces or points of other parts into your sketch |
+| 5 | **Smart Dimension** | Dimensions your sketch to edges and points of any part |
+| 6 | **No External References** | While pressed, nothing new gets linked |
+| 7 | **Update Position** | Moves the links to where the other parts are now |
+| 8 | **References** | Shows what the part depends on |
+| 9 | **Exit Context** | Goes back to the assembly |
 
 ## Your first in-context part
 
@@ -45,7 +48,7 @@ Press **Convert Entities** (1) and point at the outer edge of the bearing. It li
 
 ![The outer edge of the bearing lights up under the mouse](images/convert.png)
 
-The purple circle is now in your sketch and linked to the bearing. It is part of the profile, so you can pad or pocket it straight away. Press **Esc** when you are done picking, then **OK** to close the sketch.
+The purple circle is now in your sketch and linked to the bearing. It is part of the profile, so you can pad or pocket it straight away. Press **Esc** when you are done picking, then **OK** or **Exit Sketch** to close the sketch.
 
 ![The linked circle in the sketch, and Bearing in the References panel](images/linked.png)
 
@@ -59,7 +62,7 @@ Press **Pocket**, set the length to 6 mm (1) and press **OK** (2).
 
 ### 5. Exit
 
-Press **Exit Context** (1). The faded parts come back.
+Press **Exit Context** (1), or **Exit Part** in the corner of the 3D view. The faded parts come back.
 
 ![The finished seat, with Exit Context marked](images/exit.png)
 
@@ -134,17 +137,28 @@ A pad or pocket can end at a face of another part, so its length follows too.
 
 To pick another face afterwards, press **Select Face** in the panel first.
 
-## Working without links
+## A new part in the assembly
 
-Press **No External References** when you want to look at the other parts but not depend on them. It stays pressed until you press it again.
+You can start a part right where it belongs.
 
-While it is on:
+1. Press **New Part** (1).
+2. Click the flat face it should sit on (2). A plane works too. Click empty space to put it at the assembly's origin.
 
-- **Convert Entities** copies the geometry. It will not follow the other part.
-- Drawing tools still snap to other parts, but add no constraint to them.
-- **Smart Dimension** and **Up to face** refuse other parts and say why.
+![New Part is pressed and the top of the housing lights up](images/new-part.png)
 
-Links you made before keep working.
+3. Give it a name and press **OK**.
+
+![The name box](images/new-part-name.png)
+
+The part appears on the face with its first sketch open, ready for Convert Entities, Smart Dimension and drawing.
+
+![The first sketch of the new part, with the other parts faded behind it](images/new-part-sketch.png)
+
+Good to know:
+
+- If the assembly's parts have their own files, the new one gets its own file next to them. Otherwise it goes in the same file.
+- A Fixed joint called *InPlace* holds it on the face. If the other part gets thicker, the new part moves along. Delete that joint to place the part differently.
+- Undo removes the part from the assembly again. If it had its own file, that file stays on disk.
 
 ## Changing a size
 
@@ -176,10 +190,15 @@ The seat jumps under the bearing.
 
 You can link to a sketch in the assembly too. Put the key dimensions in one sketch, and have every part take its lengths from there.
 
-1. In the assembly, draw a sketch with the layout and its dimensions.
-2. Select a part and press **Edit in Context**.
-3. Open a sketch in that part, press **Convert Entities** and click the lines and circles it needs.
-4. Do the same for the other parts.
+1. Press **Layout Sketch** (1). It opens a sketch in the assembly itself, on its XY plane. Select a face or plane first to put it there instead.
+2. Draw the layout and give it dimensions, then press **Exit Sketch**.
+3. Select a part and press **Edit in Context**, or start one with **New Part**.
+4. Open a sketch in that part, press **Convert Entities** and click the lines and circles it needs.
+5. Do the same for the other parts.
+
+![An empty layout sketch in the assembly, with the parts faded](images/layout.png)
+
+Press **Layout Sketch** again to go back to it. It drives the parts, so it cannot be linked to them itself.
 
 `examples/FourBar/FourBar.FCStd` is made this way. Its sketch *Driving* sets all four lengths, the crank angle and the pin size. Double-click a dimension to change it (1), then press **OK** (2).
 
@@ -194,6 +213,18 @@ Every bar lists *Driving* as its source:
 ![The crank being edited in context](images/crank-in-context.png)
 
 > If your parts are in their own files, put the driving sketch in its own file too. Otherwise **Save All** warns about cyclic dependencies. Answering Yes is safe.
+
+## Working without links
+
+Press **No External References** when you want to look at the other parts but not depend on them. It stays pressed until you press it again.
+
+While it is on:
+
+- **Convert Entities** copies the geometry. It will not follow the other part.
+- Drawing tools still snap to other parts, but add no constraint to them.
+- **Smart Dimension** and **Up to face** refuse other parts and say why.
+
+Links you made before keep working.
 
 ## The References panel
 
@@ -214,6 +245,7 @@ It opens with Edit in Context, or when you press **References**. While you edit 
 | Frozen | Frozen by you |
 | Broken off | Broken by you |
 | Edge lost | The other part no longer has the edge you used |
+| Source has an error | A feature of the other part failed. Fix it there, and your part follows again |
 | Source missing | The other part is gone or was replaced |
 | Assembly not open | Open the assembly to check the position |
 
