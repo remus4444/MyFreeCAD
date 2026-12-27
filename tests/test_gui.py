@@ -564,6 +564,29 @@ class OneFile(GuiBase):
         self.assertEqual(self.seat.Constraints, [])
         self.assertEqual(core.references(self.box), [])
 
+    def test_dimension_after_undo_of_a_selected_line(self):
+        """FreeCAD keeps such a line selected, and its tool crashes on that."""
+        self.convert_edge()
+        commands.Convert.stop()
+        settle()
+        self.click(self.on_ring())
+        self.assertTrue(Gui.Selection.getSelectionEx("*", 0))
+        self.box.Document.undo()
+        settle()
+        self.assertEqual(Gui.Selection.getSelectionEx("*", 0), [])
+        self.box.Document.redo()
+        self.seat.addGeometry(Part.LineSegment(Vector(-15, -10, 0), Vector(-5, -10, 0)))
+        self.box.Document.recompute()
+        self.click(self.on_box(-10, -10))
+        self.assertTrue(Gui.Selection.getSelectionEx("*", 0))
+        self.seat.delGeometry(0)
+        settle()
+        self.assertEqual(Gui.Selection.getSelectionEx("*", 0), [])
+        Gui.runCommand("InContext_Dimension")
+        settle()
+        self.assertIsNotNone(dimension.active)
+        self.finish_dimension()
+
     def test_undo_a_dimension(self):
         self.start_dimension()
         self.click(self.on_box(*self.hole))
