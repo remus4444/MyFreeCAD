@@ -519,6 +519,20 @@ class OneFile(GuiBase):
         self.assertEqual(self.seat.Constraints, [])
         self.assertEqual(self.seat.ExternalGeometry, [])
         self.assertEqual(core.references(self.box), [])
+        doc = self.box.Document
+        self.assertEqual((doc.UndoNames, doc.RedoNames), ([], []))
+
+    def test_undo_with_the_dimension_tool_on(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        doc = self.box.Document
+        while doc.UndoNames:
+            doc.undo()
+        settle()
+        self.assertIsNone(dimension.active)  # it had a guide that is gone now
+        self.assertIsNotNone(session.edited_sketch())
+        self.assertEqual(core.references(self.box), [])
 
     def test_closing_the_sketch_ends_dimensioning(self):
         self.start_dimension()
@@ -704,6 +718,17 @@ class OneFile(GuiBase):
         settle()
         self.check_untouched()
 
+    def test_undo_halfway_through_a_line(self):
+        """The first click is undone, so the next must not finish the line."""
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_ring())
+        self.box.Document.undo()
+        settle()
+        self.assertIsNone(snapping.active)
+        self.click(self.on_box(-20, -20))
+        self.assertIsNotNone(session.edited_sketch())
+        self.check_untouched()
+
     def test_undo_a_snapped_polyline(self):
         """The polyline tool keeps one undo step open. The link belongs to it."""
         self.in_sketch()
@@ -723,6 +748,8 @@ class OneFile(GuiBase):
                 self.draw(tool, self.on_ring())
                 self.finish_drawing()
                 self.check_untouched()
+                doc = self.box.Document
+                self.assertEqual((doc.UndoNames, doc.RedoNames), ([], []))
 
     def test_ellipse_leaves_no_malformed_constraint(self):
         self.in_sketch()

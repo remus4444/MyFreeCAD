@@ -37,6 +37,7 @@ class Helper(picker.Picker):
         self.picked = set()  # what the tool has so far for this dimension
         self.guides = []  # (object, element) added here
         self.links = []  # references made here
+        self.steps = 0  # undo steps for them
         self.handled = False  # the button that is down was dealt with here
 
     def tool_runs(self):
@@ -52,6 +53,7 @@ class Helper(picker.Picker):
     def start(self):
         self.running = True
         QtWidgets.QApplication.instance().installEventFilter(self)
+        core.App.addDocumentObserver(self)
 
     def tidy(self):
         """Before the guides without a use are taken out."""
@@ -66,14 +68,31 @@ class Helper(picker.Picker):
         self.running = False
         self.forget()
         QtWidgets.QApplication.instance().removeEventFilter(self)
+        core.App.removeDocumentObserver(self)
         say("")
         try:
             if self.hovered:
                 Gui.Selection.clearPreselection()
             self.tidy()
+            self.take_back()
             remove_unused(self.sketch, self.guides, self.links)
         except (ReferenceError, RuntimeError):
             pass  # the file was closed
+
+    def take_back(self):
+        """If nothing was made with the links, undo them. A cancelled tool then
+        leaves no undo steps."""
+        doc = self.sketch.Document
+        if not self.steps or doc.getBookedTransactionID() \
+                or doc.UndoNames[:self.steps] != [self.step] * self.steps:
+            return
+        for _ in range(self.steps):
+            doc.undo()
+        # They should not come back with Redo either. Any new step clears that.
+        doc.openTransaction(self.step)
+        self.sketch.ArcFitTolerance = self.sketch.ArcFitTolerance
+        doc.abortTransaction()
+        doc.recompute()
 
     def check(self):
         try:
@@ -81,6 +100,20 @@ class Helper(picker.Picker):
                 self.stop()
         except RuntimeError:  # the view is gone
             self.stop()
+
+    def slotUndoDocument(self, _):
+        """Called by FreeCAD, also for files that have nothing to do with this."""
+        QtCore.QTimer.singleShot(0, self.after_undo)
+
+    def after_undo(self):
+        """The tool still counts on a guide that was undone, and would draw the
+        rest without it, some of it twice. So end the tool."""
+        try:
+            if self.running and not all(core.has_external(self.sketch, *g) for g in self.guides):
+                Gui.runCommand("Sketcher_StopOperation")
+                self.stop()
+        except (ReferenceError, RuntimeError):
+            pass  # the file was closed
 
     # --- mouse and keys
 
@@ -189,6 +222,7 @@ class Helper(picker.Picker):
             core.check_loop(body, source)
         # Some tools, like polylines, open an undo step when they start. Then
         # this belongs to it. A step of its own would close theirs.
+        count = doc.UndoCount
         step = contextlib.nullcontext() if doc.getBookedTransactionID() else \
             core.transaction(self.step, doc)
         with step:
@@ -208,6 +242,7 @@ class Helper(picker.Picker):
             if added:
                 self.guides.append((source, element))
                 doc.recompute()
+        self.steps += doc.UndoCount > count
         return source, element
 
     def pick(self, subname):
