@@ -936,11 +936,17 @@ class OneFile(GuiBase):
         self.hover(self.on_screen(middle))
         self.assertIsNone(snapping.active.hovered)  # not before its edge was touched
         self.hover(self.on_screen(self.on_ring()))
+        mark, = snapping.active.centers.marks.values()
+        self.assertTrue(mark.isVisible())
+        off = mark.geometry().center() - self.on_screen(middle)
+        self.assertLessEqual(off.manhattanLength(), 2)
         self.click(middle)
         self.assertEqual(self.hover_text, "Snap to the center of Bearing, Edge3")
         self.click(self.on_box(20, -15))
         self.finish_drawing()
         self.assertIn(("Coincident", 0, 3, 3), self.snaps())
+        surface = self.view.graphicsView().viewport()
+        self.assertEqual([w for w in surface.children() if type(w) is snapping._Mark], [])
         self.assertLess(self.seat.Geometry[0].Center.distanceToPoint(Vector(5, 3, 0)), 1e-5)
 
     def test_undo_a_snapped_line(self):
