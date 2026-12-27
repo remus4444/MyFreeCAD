@@ -7,7 +7,8 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, dimension, picker, session
+from . import core, dimension, picker, session, snapping
+from .dimension import say
 
 ICONS = os.path.join(os.path.dirname(__file__), "resources", "icons")
 COMMANDS = [
@@ -22,10 +23,6 @@ COMMANDS = [
 
 def icon(name):
     return os.path.join(ICONS, name + ".svg")
-
-
-def say(text):
-    Gui.getMainWindow().statusBar().showMessage(text, 8000)
 
 
 def explain(error):
@@ -109,6 +106,7 @@ class Convert(Command):
         if Gui.Command.get("Sketcher_StopOperation"):
             Gui.runCommand("Sketcher_StopOperation")
         dimension.stop()
+        snapping.stop()
 
         def pick(subname, guide):
             self.pick(asm, path, body, sketch, subname, guide)
@@ -254,4 +252,5 @@ def install():
     for name, command in zip(COMMANDS, classes):
         Gui.addCommand(name, command())
     Gui.addDocumentObserver(_watcher)
-    dimension.install(say, lambda error: explain(error), Convert.stop)
+    dimension.install(lambda error: explain(error), lambda: (Convert.stop(), snapping.stop()))
+    snapping.install(lambda: (Convert.stop(), dimension.stop()))

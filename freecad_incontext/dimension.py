@@ -8,6 +8,8 @@ to it, and hands that to the tool. The preview, the label and the value box
 are all FreeCAD's.
 """
 
+import contextlib
+
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
@@ -17,7 +19,7 @@ TOOL = "Sketcher_Dimension"
 GROUP = "Sketcher_CompDimensionTools"
 HINT = "Click sketch geometry, or an edge or point of any part. Esc: finish."
 _LEFT = QtCore.Qt.LeftButton
-_PRESS = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick)
+PRESS = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick)
 
 active = None  # the running Helper, if any
 
@@ -26,6 +28,7 @@ class Helper(picker.Picker):
     """Feeds the running Dimension tool with geometry of the whole assembly."""
 
     kinds = ("Vertex", "Edge")
+    step = "Link for dimension"  # in the undo list
 
     def __init__(self, asm, path, sketch):
         super().__init__(asm, path + sketch.Name + ".", None, None)
@@ -49,19 +52,25 @@ class Helper(picker.Picker):
     def start(self):
         self.running = True
         QtWidgets.QApplication.instance().installEventFilter(self)
-        _say(HINT)
+
+    def tidy(self):
+        """Before the guides without a use are taken out."""
+
+    def forget(self):
+        global active
+        active = None
 
     def stop(self):
-        global active
         if not self.running:
             return
         self.running = False
-        active = None
+        self.forget()
         QtWidgets.QApplication.instance().removeEventFilter(self)
-        _say("")
+        say("")
         try:
             if self.hovered:
                 Gui.Selection.clearPreselection()
+            self.tidy()
             remove_unused(self.sketch, self.guides, self.links)
         except (ReferenceError, RuntimeError):
             pass  # the file was closed
@@ -91,8 +100,8 @@ class Helper(picker.Picker):
             # After the sketch has looked for its own geometry there.
             position = event.position()
             QtCore.QTimer.singleShot(0, lambda: self._hover(position))
-        elif kind in _PRESS and event.button() == _LEFT:
-            self.handled = self._press(event.position())
+        elif kind in PRESS and event.button() == _LEFT:
+            self.handled = self._press(event)
             return self.handled
         elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == _LEFT:
             handled, self.handled = self.handled, False
@@ -127,7 +136,7 @@ class Helper(picker.Picker):
             Gui.Selection.clearPreselection()
         if name != self.hovered:
             self.hovered = name
-            _say(self._describe(name) if name else HINT)
+            say(self._describe(name) if name else HINT)
 
     def _describe(self, subname):
         try:
@@ -136,7 +145,7 @@ class Helper(picker.Picker):
             return str(error)
         return f"Dimension to {core.name_of(source)}, {element}"
 
-    def _press(self, position):
+    def _press(self, event):
         self.check()
         if not self.running:
             return False
@@ -144,7 +153,7 @@ class Helper(picker.Picker):
         if element:
             self.picked ^= {element}  # a second click takes it back
             return False
-        hit = self._find(position)
+        hit = self._find(event.position())
         if hit:
             name = hit["SubName"]
             # Let this event finish before changing the document.
@@ -171,13 +180,42 @@ class Helper(picker.Picker):
                 "This edge is made from the sketch you are editing, so the sketch cannot use it.")
         return "", feature, element
 
-    def pick(self, subname):
+    def link(self, subname):
+        """Add a guide for an edge or point. Returns the (object, element) it follows."""
         doc = self.sketch.Document
         body = core.body_of(self.sketch)
-        try:
-            path, source, element = self._source(subname)
+        path, source, element = self._source(subname)
+        if path:
+            core.check_loop(body, source)
+        # Some tools, like polylines, open an undo step when they start. Then
+        # this belongs to it. A step of its own would close theirs.
+        step = contextlib.nullcontext() if doc.getBookedTransactionID() else \
+            core.transaction(self.step, doc)
+        with step:
             if path:
-                core.check_loop(body, source)
+                known = core.references(body)
+                source = core.add_reference(self.asm, body, self.asm_path, source, path)
+                element = core.match_element(source, element)
+                if source not in known:
+                    self.links.append(source)
+            added = core.add_external(self.sketch, source, element)
+            if core.looks_like_a_point(self.sketch, source, element):
+                # An edge seen end-on. The Dimension tool would crash FreeCAD with it.
+                if added:
+                    core.remove_external(self.sketch, source, element)
+                element = core.end_of(source, element)
+                added = core.add_external(self.sketch, source, element)
+            if added:
+                self.guides.append((source, element))
+                doc.recompute()
+        return source, element
+
+    def pick(self, subname):
+        doc = self.sketch.Document
+        try:
+            path, source, _ = self._source(subname)
+            if path:
+                core.check_loop(core.body_of(self.sketch), source)
         except core.InContextError as error:
             _explain(error)
             return
@@ -185,23 +223,7 @@ class Helper(picker.Picker):
         # step. The tool makes a new one with every pick.
         doc.abortTransaction()
         try:
-            with core.transaction("Link for dimension", doc):
-                if path:
-                    known = core.references(body)
-                    source = core.add_reference(self.asm, body, self.asm_path, source, path)
-                    element = core.match_element(source, element)
-                    if source not in known:
-                        self.links.append(source)
-                added = core.add_external(self.sketch, source, element)
-                if core.looks_like_a_point(self.sketch, source, element):
-                    # An edge seen end-on. The tool would crash FreeCAD with it.
-                    if added:
-                        core.remove_external(self.sketch, source, element)
-                    element = core.end_of(source, element)
-                    added = core.add_external(self.sketch, source, element)
-                if added:
-                    self.guides.append((source, element))
-                    doc.recompute()
+            source, element = self.link(subname)
         except core.InContextError as error:
             self.picked.clear()  # the tool starts over without its preview
             _explain(error)
@@ -212,23 +234,32 @@ class Helper(picker.Picker):
 
 def remove_unused(sketch, guides, links):
     """Take out guides that no dimension ended up using, and their links."""
-    unused = [g for g in guides if core.is_unused_external(sketch, *g)]
-    if not unused:
+    # Undo can have taken some away already.
+    links = [ref for ref in links if core.exists(ref)]
+    unused = [g for g in guides if core.exists(g[0]) and core.is_unused_external(sketch, *g)]
+
+    def is_idle(ref):
+        return all(user == core.body_of(ref) for user in ref.InList)
+
+    if not unused and not any(map(is_idle, links)):
         return
     doc = sketch.Document
     with core.transaction("Remove unused links", doc):
         for source, element in unused:
             core.remove_external(sketch, source, element)
-        for ref in links:
-            if all(user == core.body_of(ref) for user in ref.InList):
-                doc.removeObject(ref.Name)
+        for ref in filter(is_idle, links):
+            doc.removeObject(ref.Name)
         doc.recompute()
 
 
 # --- starting --------------------------------------------------------------
 
-_say = _explain = _stop_others = None
+_explain = _stop_others = None
 _hooked = []  # keeps the actions alive
+
+
+def say(text):
+    Gui.getMainWindow().statusBar().showMessage(text, 8000)
 
 
 def is_tool_cursor(cursor):
@@ -250,6 +281,7 @@ def _begin():
     if is_tool_cursor(helper.cursor):
         active = helper
         active.start()
+        say(HINT)
 
 
 def begin_soon(*_):
@@ -286,7 +318,7 @@ class _GuiObserver:
 _observer = _GuiObserver()
 
 
-def install(say, explain, stop_others):
-    global _say, _explain, _stop_others
-    _say, _explain, _stop_others = say, explain, stop_others
+def install(explain, stop_others):
+    global _explain, _stop_others
+    _explain, _stop_others = explain, stop_others
     Gui.addDocumentObserver(_observer)

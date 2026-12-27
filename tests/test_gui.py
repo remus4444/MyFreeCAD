@@ -18,7 +18,7 @@ from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
 import Part
 import parts
-from freecad_incontext import commands, core, dimension, panel, session
+from freecad_incontext import colors, commands, core, dimension, panel, session, snapping
 
 
 def settle(ms=60):
@@ -119,11 +119,14 @@ class GuiBase(unittest.TestCase):
         QtWidgets.QApplication.sendEvent(surface, event)
         settle(30)
 
+    def on_screen(self, point):
+        x, y = self.view.getPointOnViewport(point)
+        ratio = self.view.graphicsView().viewport().devicePixelRatioF()
+        return QtCore.QPoint(round(x / ratio), round((self.view.getSize()[1] - 1 - y) / ratio))
+
     def click(self, point, modifier=QtCore.Qt.NoModifier):
         surface = self.view.graphicsView().viewport()
-        x, y = self.view.getPointOnViewport(point)
-        ratio = surface.devicePixelRatioF()
-        where = QtCore.QPoint(round(x / ratio), round((self.view.getSize()[1] - 1 - y) / ratio))
+        where = self.on_screen(point)
         self.hover(where)
         self.hover_text = Gui.getMainWindow().statusBar().currentMessage()
         QtTest.QTest.mouseClick(surface, QtCore.Qt.LeftButton, modifier, where)
@@ -562,6 +565,226 @@ class OneFile(GuiBase):
         self.assertIn("Housing depends on Bearing", self.problems[0])
         self.assertEqual(len(self.ring.Document.Objects), count)
         self.assertIsNotNone(dimension.active)
+
+    # --- drawing tools
+
+    def draw(self, tool, *points):
+        """Start one of FreeCAD's drawing tools like its button does, and click."""
+        action, = Gui.Command.get(tool).getAction()
+        action.trigger()
+        settle()
+        self.assertIsNotNone(snapping.active)
+        for point in points:
+            self.click(point)
+
+    def finish_drawing(self):
+        surface = self.view.graphicsView().viewport()
+        for _ in range(3):  # the first can end the shape, the next the tool
+            if snapping.active:
+                QtTest.QTest.keyClick(surface, QtCore.Qt.Key_Escape)
+                settle()
+                self.hover(QtCore.QPoint(5, 5))
+        self.assertIsNone(snapping.active)
+        self.assertIsNotNone(session.edited_sketch())
+        self.assertEqual(self.problems, [])
+
+    def in_sketch(self):
+        self.edit()
+        self.open_sketch()
+
+    def snaps(self):
+        """Constraints between the drawing and the first guide."""
+        return [(c.Type, c.First, c.FirstPos, c.SecondPos)
+                for c in self.seat.Constraints if c.Second == -3]
+
+    def check_untouched(self):
+        self.assertEqual(self.seat.Geometry, [])
+        self.assertEqual(self.seat.Constraints, [])
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(core.references(self.box), [])
+
+    def test_line_snaps_to_another_part(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_ring())
+        self.assertEqual(self.hover_text, "Snap to Bearing, Edge3")
+        self.click(self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 1, 0)])
+        ref, = core.references(self.box)
+        self.assertEqual(self.seat.ExternalGeometry, [(ref, ("Edge3",))])
+        line, ring = self.seat.Geometry[0], self.seat.ExternalGeo[2]
+        self.assertAlmostEqual(line.StartPoint.distanceToPoint(ring.Center), 16, 5)
+        self.close_sketch()
+        parts.set_od(self.ring, 36)
+        self.ring.Document.recompute()
+        settle(100)
+        line, ring = self.seat.Geometry[0], self.seat.ExternalGeo[2]
+        self.assertAlmostEqual(line.StartPoint.distanceToPoint(ring.Center), 18, 5)
+
+    def test_line_ends_on_another_part(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-20, -20), self.on_ring(angle=2))
+        self.finish_drawing()
+        (kind, line, end, _), = self.snaps()
+        self.assertIn(kind, ("PointOnObject", "Tangent"))  # depends on the direction
+        self.assertEqual((line, end), (0, 2))
+
+    def test_line_snaps_by_dragging(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine")
+        surface = self.view.graphicsView().viewport()
+        start, end = self.on_screen(self.on_ring()), self.on_screen(self.on_box(-20, -20))
+        left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+        self.hover(start)
+        for kind, where, button, buttons in (
+                (QtCore.QEvent.MouseButtonPress, start, left, left),
+                (QtCore.QEvent.MouseMove, end, none, left),
+                (QtCore.QEvent.MouseButtonRelease, end, left, none)):
+            QtWidgets.QApplication.sendEvent(surface, QtGui.QMouseEvent(
+                kind, QtCore.QPointF(where), QtCore.QPointF(surface.mapToGlobal(where)),
+                button, buttons, QtCore.Qt.NoModifier))
+            settle()
+        if not self.seat.Geometry:
+            self.click(self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 1, 0)])
+
+    def test_line_snaps_in_a_tilted_view(self):
+        self.in_sketch()
+        self.view.viewIsometric()
+        settle(100)
+        self.draw("Sketcher_CreateLine", self.on_ring(angle=0.2), self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 1, 0)])
+        start = core.frame(self.asm, "HousingLink.").multVec(
+            self.seat.Geometry[0].StartPoint + Vector(0, 0, 15))
+        aimed = self.on_ring(angle=0.2)
+        self.assertLess(math.hypot(start.x - aimed.x, start.y - aimed.y), 0.5)
+
+    def rail(self):
+        """A 10 mm block on the housing, with straight edges at the top."""
+        rail = parts.housing(self.box.Document, "Rail", size=10, height=5)
+        self.box.Document.recompute()
+        if not self.split:
+            rail.ViewObject.Visibility = False
+        place = core.frame(self.asm, "HousingLink.")
+        spot = App.Placement(place.multVec(Vector(-15, -14, 15)), place.Rotation)
+        parts.link(self.asm, rail, "RailLink", spot)
+        self.asm.Document.recompute()
+
+    def test_line_snaps_to_the_middle_and_to_a_corner(self):
+        self.rail()
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-15, -9, 20), self.on_box(-20, 9, 20))
+        self.finish_drawing()
+        middle, = (c for c in self.seat.Constraints if c.Type == "Symmetric")
+        self.assertEqual((middle.First, middle.Second, middle.Third, middle.ThirdPos),
+                         (-3, -3, 0, 1))
+        self.draw("Sketcher_CreateLine", self.on_box(-10, -19, 20), self.on_box(8, -21, 20))
+        self.finish_drawing()
+        corner, = (c for c in self.seat.Constraints if c.Type == "Coincident")
+        self.assertEqual((corner.First, corner.FirstPos), (1, 1))
+        self.assertLess(corner.Second, -2)
+        start = self.seat.Geometry[1].StartPoint
+        self.assertLess(start.distanceToPoint(Vector(-10, -19, 0)), 1e-5)
+
+    def test_circle_snaps_to_another_part(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateCircle", self.on_ring(), self.on_box(20, -15))
+        self.finish_drawing()
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
+
+    def test_undo_a_snapped_line(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_ring(), self.on_box(-20, -20))
+        self.finish_drawing()
+        doc = self.box.Document
+        while doc.UndoNames:
+            doc.undo()
+        settle()
+        self.check_untouched()
+
+    def test_undo_a_snapped_polyline(self):
+        """The polyline tool keeps one undo step open. The link belongs to it."""
+        self.in_sketch()
+        self.draw("Sketcher_CreatePolyline", self.on_ring(), self.on_box(-20, -20),
+                  self.on_box(20, -20))
+        self.finish_drawing()
+        self.assertEqual(len(self.seat.Geometry), 2)
+        self.assertEqual(self.box.Document.UndoNames, ["Add sketch polyline"])
+        self.box.Document.undo()
+        self.check_untouched()
+
+    def test_cancelled_shapes_leave_nothing(self):
+        self.in_sketch()
+        for tool in ("Sketcher_CreateLine", "Sketcher_CreatePolyline",
+                     "Sketcher_CreateBSpline", "Sketcher_CreateRectangle"):
+            with self.subTest(tool):
+                self.draw(tool, self.on_ring())
+                self.finish_drawing()
+                self.check_untouched()
+
+    def test_ellipse_leaves_no_malformed_constraint(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateEllipseByCenter", self.on_ring(), self.on_box(-20, -20),
+                  self.on_ring(angle=2.6))
+        self.finish_drawing()
+        self.assertEqual(self.seat.MalformedConstraints, [])
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
+
+    def test_no_snapping_without_auto_constraints(self):
+        self.in_sketch()
+        self.seat.ViewObject.Autoconstraints = False
+        self.draw("Sketcher_CreateLine", self.on_ring(), self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertEqual(len(self.seat.Geometry), 1)
+        self.assertEqual(self.seat.ExternalGeometry, [])
+
+    def test_snapping_survives_the_construction_button_only(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_ring())
+        Gui.Command.get("Sketcher_ToggleConstruction").getAction()[0].trigger()
+        settle()
+        self.assertIsNotNone(snapping.active)
+        self.click(self.on_box(-20, -20))
+        self.assertTrue(self.seat.getConstruction(0))
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 1, 0)])
+        Gui.Command.get("Sketcher_Trimming").getAction()[0].trigger()
+        settle()
+        self.assertIsNone(snapping.active)
+
+    def test_snapping_would_make_a_loop(self):
+        """The line is still drawn, without a link and without a message box."""
+        ref = core.add_reference(
+            self.asm, self.ring, "BearingLink.", self.box, "HousingLink.")
+        self.ring.Document.recompute()
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_ring(), self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertEqual(len(self.seat.Geometry), 1)
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(core.references(self.ring), [ref])
+
+    def test_sketch_colors(self):
+        names = ("EditedEdgeColor", "FullyConstrainedColor", "FullyConstraintElementColor",
+                 "BackgroundColor")
+        before = [VIEW.GetUnsigned(n, 0) for n in names]
+        theme = [0x495057FF, 0x2F9E44FF, 0x2F9E44FF, 0xF7F7F7FF]
+        try:
+            for name, color in zip(names, theme):
+                VIEW.SetUnsigned(name, color)
+            self.in_sketch()
+            self.assertEqual([VIEW.GetUnsigned(n, 0) for n in names[:3]],
+                             [0x0000FFFF, 0x000000FF, 0x000000FF])
+            self.close_sketch()
+            self.assertEqual([VIEW.GetUnsigned(n, 0) for n in names], theme)
+            colors.OWN.SetBool(colors.SWITCH, False)
+            self.open_sketch()
+            self.assertEqual([VIEW.GetUnsigned(n, 0) for n in names], theme)
+        finally:
+            colors.OWN.RemBool(colors.SWITCH)
+            for name, color in zip(names, before):
+                VIEW.SetUnsigned(name, color)
 
     def test_convert_and_dimension_take_turns(self):
         self.start_dimension()

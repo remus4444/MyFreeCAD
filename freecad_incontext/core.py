@@ -479,7 +479,7 @@ def _has_external(sketch, obj, element):
     return any(o == obj and element in names for o, names in sketch.ExternalGeometry)
 
 
-def _external_numbers(sketch, obj, element):
+def external_numbers(sketch, obj, element):
     """The numbers that constraints use for this external geometry."""
     if not _has_external(sketch, obj, element):
         return []
@@ -492,15 +492,30 @@ def _external_numbers(sketch, obj, element):
     ]
 
 
+def external_geometry(sketch, obj, element):
+    """The guide in the sketch that follows this element."""
+    numbers = external_numbers(sketch, obj, element)
+    if not numbers:
+        raise InContextError(f"FreeCAD could not add {element} to {sketch.Label}.")
+    return sketch.ExternalGeo[-1 - numbers[0]]
+
+
+def exists(obj):
+    try:
+        return bool(obj.Name)
+    except ReferenceError:
+        return False
+
+
 def external_name(sketch, obj, element):
     """What the sketch calls an external edge, or None."""
-    numbers = _external_numbers(sketch, obj, element)
+    numbers = external_numbers(sketch, obj, element)
     return f"ExternalEdge{-2 - numbers[0]}" if numbers and element.startswith("Edge") else None
 
 
 def looks_like_a_point(sketch, obj, element):
     """Whether an edge points straight at the sketch, and so shrinks to a dot."""
-    numbers = _external_numbers(sketch, obj, element)
+    numbers = external_numbers(sketch, obj, element)
     return element.startswith("Edge") and any(
         sketch.ExternalGeo[-1 - n].TypeId == "Part::GeomPoint" for n in numbers)
 
@@ -513,13 +528,13 @@ def end_of(obj, edge):
 
 
 def is_unused_external(sketch, obj, element):
-    numbers = _external_numbers(sketch, obj, element)
+    numbers = external_numbers(sketch, obj, element)
     return bool(numbers) and not any(
         n in numbers for c in sketch.Constraints for n in (c.First, c.Second, c.Third))
 
 
 def remove_external(sketch, obj, element):
-    numbers = _external_numbers(sketch, obj, element)
+    numbers = external_numbers(sketch, obj, element)
     if numbers:
         sketch.delExternal(-3 - numbers[0])
 
