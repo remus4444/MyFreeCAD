@@ -591,6 +591,31 @@ class OneFile(GuiBase):
         settle()
         self.check_gap()
 
+    def test_dimension_after_undoing_what_was_selected(self):
+        """FreeCAD's tool crashed when it started with a line that is gone."""
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-20, -20), self.on_box(-5, -18))
+        self.finish_drawing()
+        self.click(self.on_box(-12.5, -19))
+        self.check_undone_selection("Edge1")
+        Gui.runCommand("InContext_Convert")
+        self.click(self.on_ring())
+        commands.Convert.stop()
+        Gui.Selection.addSelection(self.seat, "ExternalEdge1")
+        self.check_undone_selection("ExternalEdge1")
+
+    def check_undone_selection(self, name):
+        picked, = Gui.Selection.getSelectionEx("*")
+        self.assertEqual((picked.Object, picked.SubElementNames), (self.seat, (name,)))
+        doc = self.box.Document
+        while doc.UndoNames:
+            doc.undo()
+        self.assertEqual(Gui.Selection.getSelectionEx("*"), [])
+        Gui.Command.get("Sketcher_Dimension").getAction()[0].trigger()
+        settle()
+        self.assertIsNotNone(dimension.active)
+        self.finish_dimension()
+
     def test_dimension_loop_is_refused(self):
         self.convert_edge()
         session.leave()
