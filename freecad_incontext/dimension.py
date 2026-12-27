@@ -245,16 +245,13 @@ def remove_unused(sketch, guides, links):
     links = [ref for ref in links if core.exists(ref)]
     unused = [g for g in guides if core.exists(g[0]) and core.is_unused_external(sketch, *g)]
 
-    def is_idle(ref):
-        return all(user == core.body_of(ref) for user in ref.InList)
-
-    if not unused and not any(map(is_idle, links)):
+    if not unused and not any(map(core.is_idle, links)):
         return
     doc = sketch.Document
     with core.transaction("Remove unused links", doc):
         for source, element in unused:
             core.remove_external(sketch, source, element)
-        for ref in filter(is_idle, links):
+        for ref in filter(core.is_idle, links):
             doc.removeObject(ref.Name)
         doc.recompute()
 

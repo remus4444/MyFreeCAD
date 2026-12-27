@@ -12,11 +12,11 @@ import unittest
 
 import FreeCAD as App
 import FreeCADGui as Gui
+import Part
 from FreeCAD import Placement, Rotation, Vector
 from PySide import QtCore, QtGui, QtWidgets
 from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
-import Part
 import parts
 from freecad_incontext import (
     colors, commands, core, corner, dimension, menu, panel, session, settings, snapping, toolbar)
@@ -667,6 +667,101 @@ class OneFile(GuiBase):
         view.show_source(row)
         self.assertEqual(session.selected_part()[2], self.ring)
         view.hide()
+
+    # --- features made in context
+
+    def feature(self, command, element="Seat."):
+        """Start a feature on something of the edited part. Returns its undo file."""
+        doc = self.box.Document
+        if not self.seat.Geometry:
+            self.seat.addGeometry(Part.Circle(Vector(-15, -15, 0), Vector(0, 0, 1), 5))
+            doc.recompute()
+        self.edit()
+        doc.clearUndos()
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(
+            self.asm.Document.Name, self.asm.Name, "HousingLink." + element)
+        Gui.runCommand(command)
+        settle(400)
+        return doc
+
+    def up_to_face(self):
+        """Set the open dialog to Up to face, and wait for a face."""
+        mode = next(w for w in Gui.getMainWindow().findChildren(QtWidgets.QComboBox)
+                    if w.objectName() == "changeMode" and w.isVisible())
+        mode.setCurrentIndex(mode.findText("Up to face"))
+        settle(500)
+        self.view.viewIsometric()
+        settle(150)
+
+    def names(self):
+        return [obj.Name for obj in self.box.Group]
+
+    def test_cancel_removes_the_feature(self):
+        before = self.names()
+        for command, element in (("PartDesign_Pad", "Seat."), ("PartDesign_Fillet", "BlockPad.Edge5")):
+            doc = self.feature(command, element)
+            self.assertNotEqual(self.names(), before)
+            self.press("Cancel")
+            settle(500)
+            self.assertEqual(self.names(), before)
+            self.assertEqual(doc.UndoNames, [])
+            session.leave()
+
+    def test_feature_is_one_undo_step(self):
+        before = self.names()
+        doc = self.feature("PartDesign_Pocket")
+        self.press("OK")
+        settle(500)
+        self.assertEqual(doc.UndoNames, ["Make Pocket"])
+        self.assertEqual(doc.getBookedTransactionID(), 0)
+        doc.undo()
+        settle()
+        self.assertEqual(self.names(), before)
+        doc.redo()
+        settle()
+        self.assertIn("Pocket", self.names())
+        self.assertTrue(self.box.Tip.isValid())
+
+    def test_pad_up_to_a_face_of_another_part(self):
+        doc = self.feature("PartDesign_Pad")
+        self.up_to_face()
+        self.click(self.on_ring(radius=13, angle=0.5, z=7))
+        self.assertEqual(self.hover_text, "Up to Bearing, Face4")
+        self.press("OK")
+        settle(500)
+        self.assertEqual(doc.UndoNames, ["Make Pad"])
+        self.assertAlmostEqual(self.box.Shape.BoundBox.ZMax, 22, 5)
+        ring = next(o for o in self.ring.Group if o.TypeId == "PartDesign::Pad")
+        ring.Length = 10
+        commands.recompute(self.ring)
+        settle(300)
+        self.assertAlmostEqual(self.box.Shape.BoundBox.ZMax, 25, 5)
+        doc.undo()
+
+    def test_cancel_up_to_a_face_leaves_no_link(self):
+        before = self.names()
+        self.feature("PartDesign_Pad")
+        self.up_to_face()
+        self.click(self.on_ring(radius=13, angle=0.5, z=7))
+        self.assertEqual(len(core.references(self.box)), 1)
+        self.press("Cancel")
+        settle(500)
+        self.assertEqual(self.names(), before)
+        self.assertEqual(core.references(self.box), [])
+
+    def test_up_to_a_face_without_external_references(self):
+        self.feature("PartDesign_Pad")
+        self.up_to_face()
+        settings.set_linking(False)
+        try:
+            self.click(self.on_ring(radius=13, angle=0.5, z=7))
+            self.assertIn("No External References", self.problems.pop())
+            self.assertEqual(core.references(self.box), [])
+        finally:
+            settings.set_linking(True)
+            self.press("Cancel")
+            settle(500)
 
     # --- drawing tools
 

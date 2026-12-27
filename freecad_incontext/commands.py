@@ -7,7 +7,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, dimension, picker, session, settings, snapping
+from . import core, dimension, picker, session, settings, snapping, upto
 from .dimension import say
 
 ICONS = os.path.join(os.path.dirname(__file__), "resources", "icons")
@@ -299,4 +299,5 @@ def install():
         Gui.addCommand(name, COMMAND_OBJECTS[name])
     Gui.addDocumentObserver(_watcher)
     dimension.install(lambda error: explain(error), lambda: (Convert.stop(), snapping.stop()))
+    upto.install(lambda error: explain(error))
     snapping.install(lambda: (Convert.stop(), dimension.stop()))

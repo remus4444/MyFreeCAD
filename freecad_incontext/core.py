@@ -522,6 +522,11 @@ def external_geometry(sketch, obj, element):
     return sketch.ExternalGeo[-1 - numbers[0]]
 
 
+def is_idle(ref):
+    """Whether nothing in the part uses this reference."""
+    return all(user == body_of(ref) for user in ref.InList)
+
+
 def exists(obj):
     try:
         return bool(obj.Name)
