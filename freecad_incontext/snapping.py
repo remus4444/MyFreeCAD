@@ -195,11 +195,18 @@ def stop():
         active.stop()
 
 
+def _end():
+    stop()
+    _stop_others()
+
+
 def _used(name):
     if draws(name):
         QtCore.QTimer.singleShot(0, lambda: _begin(name))
+    elif name in (dimension.TOOL, dimension.GROUP):
+        QtCore.QTimer.singleShot(0, stop)  # dimension.py does the rest
     elif name not in _HARMLESS:
-        QtCore.QTimer.singleShot(0, stop)
+        QtCore.QTimer.singleShot(0, _end)
 
 
 def hook():

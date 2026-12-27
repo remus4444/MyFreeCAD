@@ -197,6 +197,19 @@ class OneFile(GuiBase):
         self.assertIsNone(commands.Convert.active)
         self.assertIsNotNone(session.edited_sketch())
 
+    def test_another_tool_ends_picking(self):
+        """Or it would take the clicks meant for that tool."""
+        self.edit()
+        self.open_sketch()
+        for tool in ("Sketcher_Trimming", "Sketcher_ConstrainRadius", "Sketcher_CreateLine"):
+            Gui.runCommand("InContext_Convert")
+            self.assertIsNotNone(commands.Convert.active)
+            Gui.Command.get(tool).getAction()[0].trigger()
+            settle()
+            self.assertIsNone(commands.Convert.active, tool)
+            self.assertTrue(dimension.is_tool_cursor(
+                self.view.graphicsView().viewport().cursor()), tool)
+
     def test_closing_the_sketch_ends_picking(self):
         self.edit()
         self.open_sketch()
