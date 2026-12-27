@@ -29,7 +29,7 @@ def flatten(suite):
 def run():
     target = os.environ.get("INCONTEXT_RESULTS")
     out = open(target, "w", encoding="utf-8", buffering=1) if target else io.StringIO()
-    names = os.environ.get("INCONTEXT_TESTS", "test_gui test_create").split()
+    names = os.environ.get("INCONTEXT_TESTS", "test_gui test_create test_workflow").split()
     tests = list(flatten(unittest.defaultTestLoader.loadTestsFromNames(names)))
     part, parts = map(int, (os.environ.get("INCONTEXT_SHARD") or "1/1").split("/"))
     result = unittest.TextTestRunner(stream=out, verbosity=2).run(
