@@ -482,6 +482,31 @@ def add_to_sketch(sketch, ref, element, defining=False):
     return add_external(sketch, ref, match_element(ref, element), defining)
 
 
+def copy_to_sketch(sketch, asm, target, target_path, source, source_path, element,
+                   construction=False):
+    """Copy an element of another part into the sketch, without a link."""
+    doc = sketch.Document
+    with transaction("Convert Entities", doc):
+        # FreeCAD does the projecting. The link it needs for that goes again.
+        known = references(target)
+        ref = add_reference(asm, target, target_path, source, source_path)
+        element = match_element(ref, element)
+        added = add_external(sketch, ref, element)
+        copies = [sketch.ExternalGeo[-1 - n].copy() for n in external_numbers(sketch, ref, element)]
+        if added:
+            remove_external(sketch, ref, element)
+        if ref not in known:
+            doc.removeObject(ref.Name)
+        for copy in copies:
+            for name in ("Sketcher::ExternalGeometryExtension", "Sketcher::SketchGeometryExtension"):
+                if copy.hasExtensionOfType(name):
+                    copy.deleteExtensionOfType(name)
+        # Nothing marks a copy as a copy, so a second click looks for the same shape.
+        copies = [copy for copy in copies
+                  if not any(copy.isSame(old, 1e-6, 1e-6) for old in sketch.Geometry)]
+        sketch.addGeometry(copies, construction)
+
+
 def add_external(sketch, obj, element, defining=False):
     """Add an element of an object in the same body. False if already there."""
     if has_external(sketch, obj, element):
@@ -516,6 +541,11 @@ def external_geometry(sketch, obj, element):
     if not numbers:
         raise InContextError(f"FreeCAD could not add {element} to {sketch.Label}.")
     return sketch.ExternalGeo[-1 - numbers[0]]
+
+
+def is_idle(ref):
+    """Whether nothing in the part uses this reference."""
+    return all(user == body_of(ref) for user in ref.InList)
 
 
 def exists(obj):
