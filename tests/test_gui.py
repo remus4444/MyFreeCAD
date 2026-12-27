@@ -18,7 +18,8 @@ from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
 import Part
 import parts
-from freecad_incontext import colors, commands, core, dimension, panel, session, snapping
+from freecad_incontext import (
+    colors, commands, core, crashguard, dimension, panel, session, snapping, toolbar)
 
 
 def settle(ms=60):
@@ -893,6 +894,44 @@ class OneFile(GuiBase):
         Gui.runCommand("InContext_Exit")
         # Not reopened: see Session.enter.
         self.assertIsNone(gui_doc.getInEdit())
+
+    def test_no_crash_after_an_assembly_was_open_twice(self):
+        """FreeCAD 26.3 crashes by itself here, see crashguard.py."""
+        window = Gui.getMainWindow()
+        workbenches = "PartDesignWorkbench", "PartWorkbench", "AssemblyWorkbench"
+        count = window.receivers(crashguard.SIGNAL)
+        for _ in range(2):  # it must still work the second time
+            doc = App.newDocument("Twice")
+            asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+            sketch = doc.addObject("Sketcher::SketchObject", "Sketch")
+            doc.recompute()
+            gui_doc = Gui.getDocument(doc.Name)
+            gui_doc.setEdit(asm)
+            settle(100)
+            self.assertTrue(self.solver_panel())
+            gui_doc.setEdit(sketch)
+            gui_doc.resetEdit()  # FreeCAD opens the assembly again
+            settle(100)
+            self.assertTrue(self.solver_panel())
+            gui_doc.resetEdit()
+            settle(100)
+            self.assertFalse(self.solver_panel())
+            self.assertEqual(window.receivers(crashguard.SIGNAL), count + 2)
+            App.closeDocument(doc.Name)
+            self.assertEqual(window.receivers(crashguard.SIGNAL), count)
+            for name in workbenches:
+                Gui.activateWorkbench(name)
+                settle(100)
+                self.assertEqual(
+                    toolbar._toolbar.isVisible(), name in toolbar.WORKBENCHES)
+
+    @staticmethod
+    def solver_panel():
+        # processEvents leaves out widgets that are waiting to be deleted.
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        return any(
+            w.metaObject().className() == "AssemblyGui::TaskAssemblyMessages"
+            for w in Gui.getMainWindow().findChildren(QtWidgets.QWidget))
 
     # --- panel
 
