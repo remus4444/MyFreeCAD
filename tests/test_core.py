@@ -408,6 +408,18 @@ class Trouble(Base):
         App.closeDocument(asm.Document.Name)
         self.assertEqual(core.state(ref), core.UNKNOWN)
 
+    def test_copy_of_the_folder_is_not_mistaken_for_the_original(self):
+        asm, target, source = parts.arm(self.folder)
+        self.reference(asm, target, source)
+        for doc in (source.Document, target.Document, asm.Document):
+            doc.save()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        copy = shutil.copytree(self.folder, os.path.join(self.folder, "copy"))
+        ref = App.openDocument(os.path.join(self.folder, "Housing.FCStd")).Context
+        App.openDocument(os.path.join(copy, "Arm.FCStd"))
+        self.assertEqual(core.state(ref), core.UNKNOWN)
+
     def test_source_with_an_error(self):
         """The reference keeps the last good shape. That is not up to date."""
         asm, target, source = parts.arm(self.folder)

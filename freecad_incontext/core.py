@@ -413,13 +413,11 @@ def find_assembly(ref):
             d for d in docs
             if d.FileName and os.path.normcase(os.path.realpath(d.FileName)) == wanted
         ]
-        if not found:  # one of the files may have been moved
+        if not found and not os.path.exists(wanted):  # moved or renamed
             name = os.path.basename(ref.AssemblyFile)
             found = [d for d in docs if os.path.basename(d.FileName) == name]
-            if len(found) > 1:
-                return None
-        if not found and not os.path.exists(wanted):
-            return _find_renamed(ref, docs)
+            if len(found) != 1:
+                return _find_renamed(ref, docs)
     else:
         found = [ref.Document]
     for doc in found:
