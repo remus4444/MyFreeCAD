@@ -190,6 +190,20 @@ class OneFile(GuiBase):
         self.click(self.on_ring(radius=10))
         self.assertEqual(len(self.seat.Shape.Edges), 1)
 
+    def test_copying_an_edge_twice_adds_no_undo_step(self):
+        self.edit()
+        self.open_sketch()
+        settings.set_linking(False)
+        try:
+            Gui.runCommand("InContext_Convert")
+            self.click(self.on_ring())
+            self.click(self.on_ring())
+        finally:
+            settings.set_linking(True)
+        self.assertEqual(len(self.seat.Geometry), 1)
+        self.assertEqual(self.box.Document.UndoNames, ["Convert Entities"])
+        self.assertEqual(self.problems, [])
+
     def test_escape_ends_picking_only(self):
         self.edit()
         self.open_sketch()
@@ -198,6 +212,19 @@ class OneFile(GuiBase):
         settle()
         self.assertIsNone(commands.Convert.active)
         self.assertIsNotNone(session.edited_sketch())
+
+    def test_another_tool_ends_picking(self):
+        """Or it would take the clicks meant for that tool."""
+        self.edit()
+        self.open_sketch()
+        for tool in ("Sketcher_Trimming", "Sketcher_ConstrainRadius", "Sketcher_CreateLine"):
+            Gui.runCommand("InContext_Convert")
+            self.assertIsNotNone(commands.Convert.active)
+            Gui.Command.get(tool).getAction()[0].trigger()
+            settle()
+            self.assertIsNone(commands.Convert.active, tool)
+            self.assertTrue(dimension.is_tool_cursor(
+                self.view.graphicsView().viewport().cursor()), tool)
 
     def test_closing_the_sketch_ends_picking(self):
         self.edit()
@@ -250,6 +277,7 @@ class OneFile(GuiBase):
         Gui.runCommand("InContext_Convert")
         count = len(self.ring.Document.Objects)
         self.click(core.frame(self.asm, "HousingLink.").multVec(Vector(-25, -10, 15)))
+        self.assertIn("Bearing cannot reference Housing", self.hover_text)
         self.assertEqual(len(self.problems), 1)
         self.assertIn("Housing depends on Bearing", self.problems[0])
         self.assertEqual(len(self.ring.Document.Objects), count)
@@ -553,6 +581,20 @@ class OneFile(GuiBase):
         self.assertEqual(self.seat.Constraints, [])
         self.assertEqual(self.seat.ExternalGeometry, [])
         self.assertEqual(core.references(self.box), [])
+        doc = self.box.Document
+        self.assertEqual((doc.UndoNames, doc.RedoNames), ([], []))
+
+    def test_undo_with_the_dimension_tool_on(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        doc = self.box.Document
+        while doc.UndoNames:
+            doc.undo()
+        settle()
+        self.assertIsNone(dimension.active)  # it had a guide that is gone now
+        self.assertIsNotNone(session.edited_sketch())
+        self.assertEqual(core.references(self.box), [])
 
     def test_closing_the_sketch_ends_dimensioning(self):
         self.start_dimension()
@@ -604,6 +646,32 @@ class OneFile(GuiBase):
         doc.redo()
         settle()
         self.check_gap()
+
+    def test_dimension_after_undoing_what_was_selected(self):
+        """FreeCAD's tool crashed when it started with a line that is gone."""
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-20, -20), self.on_box(-5, -18))
+        self.finish_drawing()
+        self.click(self.on_box(-12.5, -19))
+        self.check_undone_selection("Edge1")
+        Gui.runCommand("InContext_Convert")
+        self.click(self.on_ring())
+        commands.Convert.stop()
+        Gui.Selection.addSelection(self.seat, "ExternalEdge1")
+        self.check_undone_selection("ExternalEdge1")
+
+    def check_undone_selection(self, name):
+        picked, = Gui.Selection.getSelectionEx("*")
+        self.assertEqual((picked.Object, picked.SubElementNames), (self.seat, (name,)))
+        doc = self.box.Document
+        while doc.UndoNames:
+            doc.undo()
+        settle()
+        self.assertEqual(Gui.Selection.getSelectionEx("*"), [])
+        Gui.Command.get("Sketcher_Dimension").getAction()[0].trigger()
+        settle()
+        self.assertIsNotNone(dimension.active)
+        self.finish_dimension()
 
     def test_dimension_loop_is_refused(self):
         self.convert_edge()
@@ -1015,6 +1083,27 @@ class OneFile(GuiBase):
         settle()
         self.check_untouched()
 
+    def test_undo_halfway_through_a_line(self):
+        """The first click is undone, so the next must not finish the line."""
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_ring())
+        self.box.Document.undo()
+        settle()
+        self.assertIsNone(snapping.active)
+        self.click(self.on_box(-20, -20))
+        self.assertIsNotNone(session.edited_sketch())
+        self.check_untouched()
+
+    def test_text_snaps_to_another_part(self):
+        """FreeCAD writes the text into the active file, not the sketch's."""
+        self.in_sketch()
+        self.draw("Sketcher_CreateText", self.on_ring(), self.on_box(-20, -20))
+        self.finish_drawing()
+        self.assertGreater(len(self.seat.Geometry), 10)
+        self.assertEqual(self.seat.MalformedConstraints, [])
+        self.assertEqual(self.snaps(), [("PointOnObject", 0, 1, 0)])
+        self.assertEqual(App.ActiveDocument, self.asm.Document)
+
     def test_undo_a_snapped_polyline(self):
         """The polyline tool keeps one undo step open. The link belongs to it."""
         self.in_sketch()
@@ -1034,6 +1123,8 @@ class OneFile(GuiBase):
                 self.draw(tool, self.on_ring())
                 self.finish_drawing()
                 self.check_untouched()
+                doc = self.box.Document
+                self.assertEqual((doc.UndoNames, doc.RedoNames), ([], []))
 
     def test_ellipse_leaves_no_malformed_constraint(self):
         self.in_sketch()
@@ -1042,6 +1133,30 @@ class OneFile(GuiBase):
         self.finish_drawing()
         self.assertEqual(self.seat.MalformedConstraints, [])
         self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
+
+    def test_malformed_constraint_to_own_geometry(self):
+        """The same without another part. One that was there before stays."""
+        self.seat.addGeometry(Part.Circle(Vector(14, -15, 0), Vector(0, 0, 1), 5))
+        self.box.Document.recompute()
+        self.in_sketch()
+        self.draw("Sketcher_CreateEllipseByCenter", self.on_box(-12, -11.3),
+                  self.on_box(19, -15), self.on_box(-14, -21))
+        self.finish_drawing()
+        self.assertGreater(len(self.seat.Geometry), 1)
+        self.assertEqual(self.seat.MalformedConstraints, [])
+
+    def test_polyline_after_a_cancelled_line(self):
+        """The polyline tool has its undo step open while the line tool ends."""
+        self.in_sketch()
+        for points in ((), (self.on_box(-20, -20), self.on_box(20, -20))):
+            self.draw("Sketcher_CreateLine", self.on_ring())
+            self.draw("Sketcher_CreatePolyline", *points)
+            self.finish_drawing()
+            settle(300)
+            self.assertEqual(core.references(self.box), [])
+            self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(len(self.seat.Geometry), 1)
+        self.assertIn("Add sketch polyline", self.box.Document.UndoNames)
 
     def test_no_snapping_without_auto_constraints(self):
         self.in_sketch()
@@ -1095,6 +1210,23 @@ class OneFile(GuiBase):
         finally:
             colors.OWN.RemBool(colors.SWITCH)
             for name, color in zip(names, before):
+                VIEW.SetUnsigned(name, color)
+
+    def test_sketch_colors_on_a_gradient(self):
+        """Then FreeCAD does not show the plain background colour."""
+        values = {"BackgroundColor": 0x141414FF, "BackgroundColor2": 0xF0F0F0FF,
+                  "BackgroundColor3": 0xD0D0D0FF}
+        before = {n: VIEW.GetUnsigned(n, 0) for n in values}
+        gradient = VIEW.GetBool("Gradient", False)
+        try:
+            for name, color in values.items():
+                VIEW.SetUnsigned(name, color)
+            for on, blue in ((False, 0x5CA8FFFF), (True, 0x0000FFFF)):
+                VIEW.SetBool("Gradient", on)
+                self.assertEqual(colors._wanted()["EditedEdgeColor"], blue)
+        finally:
+            VIEW.SetBool("Gradient", gradient)
+            for name, color in before.items():
                 VIEW.SetUnsigned(name, color)
 
     def test_convert_and_dimension_take_turns(self):

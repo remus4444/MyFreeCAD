@@ -180,6 +180,8 @@ class Convert(Command):
         """Say what a click would link. Lines of two parts can overlap."""
         try:
             found = core.split_pick(asm, subname) if subname else None
+            if found and session.current:
+                core.check_loop(session.current.body, found[1])
         except core.InContextError as error:
             say(str(error))
             return
@@ -199,10 +201,11 @@ class Convert(Command):
                 return
             source_path, source, element = found
             if not settings.linking():
-                core.copy_to_sketch(
+                added = core.copy_to_sketch(
                     sketch, asm, body, path, source, source_path, element, construction=guide)
                 recompute(body)
-                say(f"Copied from {core.name_of(source)}, not linked")
+                say(f"Copied from {core.name_of(source)}, not linked" if added
+                    else "Already in this sketch")
                 return
             with core.transaction("Convert Entities", body.Document):
                 ref = core.add_reference(asm, body, path, source, source_path)
