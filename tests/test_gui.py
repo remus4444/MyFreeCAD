@@ -885,15 +885,61 @@ class OneFile(GuiBase):
         self.assertIsNone(session.current)
         self.assertIsNone(commands.Convert.active)
 
-    def test_entering_from_an_open_assembly(self):
+    def test_deleting_the_edited_part_ends_the_context(self):
+        for name in ("HousingLink", "Assembly"):
+            with self.subTest(name):
+                self.edit()
+                self.open_sketch()
+                doc = self.asm.Document
+                doc.openTransaction("Delete")
+                doc.removeObject(name)
+                doc.commitTransaction()
+                settle(100)
+                self.assertIsNone(session.current)
+                self.assertFalse(Gui.Control.activeDialog(Gui.getDocument(doc.Name)))
+                while doc.getObject(name) is None:  # closing the sketch is a step too
+                    doc.undo()
+                settle(100)
+
+    def test_closing_the_parts_file_ends_the_context(self):
+        self.edit()
+        self.open_sketch()
+        App.closeDocument(self.box.Document.Name)
+        settle(100)
+        self.assertIsNone(session.current)
+        if self.split:  # else the assembly is gone too
+            self.assertFalse(Gui.Control.activeDialog(Gui.getDocument(self.asm.Document.Name)))
+
+    def test_an_open_assembly_is_closed_in_the_context_and_opened_after(self):
         gui_doc = Gui.getDocument(self.asm.Document.Name)
         gui_doc.setEdit(self.asm)
         self.edit()
         self.assertIsNotNone(session.current)
         self.assertIsNone(gui_doc.getInEdit())
-        Gui.runCommand("InContext_Exit")
-        # Not reopened: see Session.enter.
+        self.open_sketch()
+        self.close_sketch()  # FreeCAD opens the assembly again here
         self.assertIsNone(gui_doc.getInEdit())
+        self.assertIsNotNone(session.current)
+        Gui.runCommand("InContext_Exit")
+        settle()
+        self.assertEqual(gui_doc.getInEdit(), self.asm.ViewObject)
+
+    def test_opening_the_assembly_ends_the_context(self):
+        gui_doc = Gui.getDocument(self.asm.Document.Name)
+        self.edit()
+        gui_doc.setEdit(self.asm)
+        settle()
+        self.assertIsNone(session.current)
+        self.assertEqual(gui_doc.getInEdit(), self.asm.ViewObject)
+
+    def test_an_open_sketch_stays_open(self):
+        self.open_sketch()
+        Gui.Selection.clearSelection()
+        Gui.runCommand("InContext_Edit")
+        settle()
+        self.assertEqual(self.problems, [])
+        self.assertEqual(session.current.path, "HousingLink.")
+        self.assertIsNotNone(session.edited_sketch())
 
     def test_no_crash_after_an_assembly_was_open_twice(self):
         """FreeCAD 26.3 crashes by itself here, see crashguard.py."""
