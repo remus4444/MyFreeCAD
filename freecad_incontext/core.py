@@ -88,6 +88,7 @@ def split_pick(asm, subname):
         if obj is None:
             return None
         if is_body(obj):
+            check_scale(asm, path)
             shown = asm.getSubObject(subname, retType=1)
             shown = shown.getLinkedObject(True) if shown else obj
             if is_sketch(shown):
@@ -101,7 +102,22 @@ def split_pick(asm, subname):
             return path, obj, element
         if obj.isDerivedFrom("Part::Feature"):
             plain = path, obj
-    return (*plain, element) if plain else None
+    if not plain:
+        return None
+    check_scale(asm, plain[0])
+    return (*plain, element)
+
+
+def check_scale(asm, path):
+    """Refuse parts that a link shows scaled or mirrored. A reference reads the
+    part itself, so its geometry would land somewhere else than it looks."""
+    names = path.split(".")[:-1]
+    for i in range(len(names)):
+        obj = asm.getSubObject(".".join(names[: i + 1]) + ".", retType=1)
+        scale = getattr(obj, "ScaleVector", None)
+        if scale and (scale - App.Vector(1, 1, 1)).Length > 1e-9:
+            raise InContextError(
+                f"{obj.Label} is scaled in the assembly. Links only work at full size.")
 
 
 def frame(asm, path):
@@ -283,6 +299,8 @@ def add_reference(asm, target, target_path, source, source_path):
                     f"Save {part.Document.Label} first. "
                     "FreeCAD can only link between saved files."
                 )
+    check_scale(asm, target_path)
+    check_scale(asm, source_path)
     placement = capture(asm, target_path, source_path)
     ref = target.newObject("PartDesign::SubShapeBinder", "Context")
     ref.Label = f"Context {name_of(source)}"
@@ -466,7 +484,7 @@ def add_to_sketch(sketch, ref, element, defining=False):
 
 def add_external(sketch, obj, element, defining=False):
     """Add an element of an object in the same body. False if already there."""
-    if _has_external(sketch, obj, element):
+    if has_external(sketch, obj, element):
         return False
     try:
         sketch.addExternal(obj.Name, element, defining)
@@ -475,13 +493,13 @@ def add_external(sketch, obj, element, defining=False):
     return True
 
 
-def _has_external(sketch, obj, element):
-    return any(o == obj and element in names for o, names in sketch.ExternalGeometry)
+def has_external(sketch, obj, element):
+    return exists(obj) and any(o == obj and element in names for o, names in sketch.ExternalGeometry)
 
 
 def external_numbers(sketch, obj, element):
     """The numbers that constraints use for this external geometry."""
-    if not _has_external(sketch, obj, element):
+    if not has_external(sketch, obj, element):
         return []
     entries = [(o, name) for o, names in sketch.ExternalGeometry for name in names]
     refs = list(dict.fromkeys(ext.Ref for ext in _external_flags(sketch) if ext.Ref))

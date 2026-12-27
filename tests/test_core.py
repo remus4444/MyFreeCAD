@@ -165,6 +165,17 @@ class Placements(Base):
         got = asm.getSubObject(f"{TARGET}{ref.Name}.Edge3").CenterOfMass
         self.assertLess((want - got).Length, 1e-6)
 
+    def test_scaled_part_is_refused(self):
+        """It would link to the part's real size, next to what is on the screen."""
+        asm, target, source = parts.arm()
+        asm.Document.BearingLink.Scale = 0.5
+        recompute_all()
+        with self.assertRaises(core.InContextError):
+            core.split_pick(asm, SOURCE + "Ring.Edge3")
+        with self.assertRaises(core.InContextError):
+            core.add_reference(asm, target, TARGET, source, SOURCE)
+        self.assertEqual(core.references(target), [])
+
     def test_unfinished_shape_is_refused(self):
         asm, _, source = parts.arm()
         chamfer = source.newObject("PartDesign::Chamfer", "Chamfer")
