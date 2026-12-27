@@ -7,7 +7,7 @@ from PySide import QtCore, QtGui, QtWidgets
 
 from . import commands, core, session
 
-_COLORS = {core.MOVED: "#d08700", core.MISSING: "#d03a2b"}
+_COLORS = {core.MOVED: "#d08700", core.MISSING: "#d03a2b", core.FAILED: "#d03a2b"}
 
 
 class Panel(QtWidgets.QDockWidget):

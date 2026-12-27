@@ -74,14 +74,20 @@ class Edit(Command):
 
     def run(self):
         found = session.selected_part()
-        if session.current and (not found or found[2] == session.current.body):
+        now = session.current
+        if now and (not found or found[:2] == (now.asm, now.path)):
             Exit().run()
             return
-        if not found:
-            raise core.InContextError("Select a Part Design part inside an assembly first.")
-        asm, path, body = found
+        asm, path, sketch = session.edited_sketch() or (None, "", None)
+        body = core.body_of(sketch) if asm else None
+        # A sketch that is already open in this part can stay open.
+        in_sketch = body is not None and (not found or found[:2] == (asm, path))
+        if not in_sketch:
+            if not found:
+                raise core.InContextError("Select a Part Design part inside an assembly first.")
+            asm, path, body = found
         Convert.stop()
-        session.enter(asm, path, body)
+        session.enter(asm, path, body, in_sketch)
         say(f"Editing {body.Label} in {asm.Label}")
 
 

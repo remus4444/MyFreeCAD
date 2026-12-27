@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Entering and leaving a context: active body, fading, restoring."""
 
+import functools
+
 import FreeCAD as App
 import FreeCADGui as Gui
 from pivy import coin
@@ -102,17 +104,24 @@ class Session:
         self.asm, self.path, self.body = asm, path, body
         self.asm_doc, self.body_doc = asm.Document.Name, body.Document.Name
         self.view = Gui.getDocument(asm.Document.Name).activeView()
+        names = path.split(".")[:-1]
+        links = [asm.getSubObject(".".join(names[:i + 1]) + ".", retType=1)
+                 for i in range(len(names))]
+        self.needs = [asm, body, *links]  # there is no context without these
         self.faded = []
         self.shown = []
         self.previous_body = None
         self.previous_workbench = None
+        self.assembly_was_open = False
+
+    def assembly_is_open(self):
+        editing = Gui.getDocument(self.asm_doc).getInEdit()
+        return editing is not None and core.exists(self.asm) and editing == self.asm.ViewObject
 
     def enter(self, in_sketch):
         gui_doc = Gui.getDocument(self.asm_doc)
+        self.assembly_was_open = self.assembly_is_open()
         if not in_sketch and gui_doc.getInEdit():
-            # An open assembly is closed here and not reopened by leave().
-            # FreeCAD 26.3 crashes on a workbench switch after an assembly that
-            # was opened twice is closed for good.
             stop_editing(gui_doc)
         self.previous_body = self.view.getActiveObject("pdbody", False)
         self.view.setActiveObject("pdbody", self.asm, self.path)
@@ -167,7 +176,9 @@ class Session:
         if self.asm_doc not in open_docs:
             return
         gui_doc = Gui.getDocument(self.asm_doc)
-        if gui_doc.getInEdit():
+        # The panel stays behind if the part or its file was deleted.
+        if not self.assembly_is_open() and (
+                gui_doc.getInEdit() or Gui.Control.activeDialog(gui_doc)):
             stop_editing(gui_doc)
         for obj, _ in self.shown:
             try:
@@ -177,6 +188,8 @@ class Session:
         self._restore_body()
         if self.previous_workbench:
             Gui.activateWorkbench(self.previous_workbench)
+        if self.assembly_was_open and core.exists(self.asm) and not gui_doc.getInEdit():
+            gui_doc.setEdit(self.asm)
 
     def _restore_body(self):
         try:
@@ -311,11 +324,34 @@ def _open_eyes():
         _eyes = _Eyes(asm, sketch)
 
 
+def _assembly_opened(session, by_freecad):
+    """The assembly was opened for editing while a part is edited in it."""
+    if session != current or not session.assembly_is_open():
+        return
+    session.assembly_was_open = True
+    if by_freecad:
+        # It does that after a sketch if the assembly was open before. Parts
+        # could then be dragged by accident. leave() opens it again.
+        stop_editing(Gui.getDocument(session.asm_doc))
+    else:
+        leave()
+
+
 class _GuiObserver:
+    just_closed = False
+
     def slotResetEdit(self, _):
         _close_eyes()
+        self.just_closed = True
+        QtCore.QTimer.singleShot(0, self.closed)
+
+    def closed(self):
+        self.just_closed = False
 
     def slotInEdit(self, view_provider):
+        if current and current.assembly_is_open():
+            QtCore.QTimer.singleShot(
+                0, functools.partial(_assembly_opened, current, self.just_closed))
         obj = getattr(view_provider, "Object", None)
         if core.is_sketch(obj):
             _open_eyes()
@@ -332,6 +368,16 @@ class _GuiObserver:
 
 
 _observer = _GuiObserver()
+
+
+class _DocObserver:
+    def slotDeletedObject(self, obj):
+        if current and obj in current.needs:
+            # Not in the middle of deleting.
+            QtCore.QTimer.singleShot(0, lambda this=current: leave() if this == current else None)
+
+
+_doc_observer = _DocObserver()
 
 
 def _finish_feature():
@@ -358,6 +404,7 @@ _timer = None
 def install():
     global _timer
     Gui.addDocumentObserver(_observer)
+    App.addDocumentObserver(_doc_observer)
     _timer = QtCore.QTimer(Gui.getMainWindow())
     _timer.timeout.connect(_finish_feature)
     _timer.start(200)

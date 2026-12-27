@@ -19,7 +19,8 @@ from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
 import parts
 from freecad_incontext import (
-    colors, commands, core, corner, dimension, menu, panel, session, settings, snapping, toolbar)
+    colors, commands, core, corner, crashguard, dimension, menu, panel, session, settings,
+    snapping, toolbar)
 
 
 def settle(ms=60):
@@ -342,6 +343,38 @@ class OneFile(GuiBase):
         doc.redo()
         settle(300)
         self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
+
+    def test_undo_of_a_freeze_catches_up_with_the_size(self):
+        ref = self.convert_edge()
+        session.leave()
+        doc = self.box.Document
+        with core.transaction("Freeze", doc):
+            core.freeze(ref)
+        parts.set_od(self.ring, 36)
+        self.ring.Document.recompute()
+        settle(200)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 16, 5)
+        doc.undo()
+        settle(200)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 18, 5)
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+
+    def test_undo_of_an_update_keeps_the_new_size(self):
+        ref = self.convert_edge()
+        session.leave()
+        doc = self.box.Document
+        self.asm.Document.BearingLink.Placement = parts.HOUSING_AT.multiply(
+            Placement(Vector(-4, 1, 15), Rotation()))
+        commands.update([ref])
+        parts.set_od(self.ring, 36)
+        self.ring.Document.recompute()
+        settle(200)
+        doc.undo()
+        settle(200)
+        circle = self.seat.ExternalGeo[2]
+        self.assertAlmostEqual(circle.Center.x, 5, 5)
+        self.assertAlmostEqual(circle.Radius, 18, 5)
+        self.assertEqual(core.state(ref), core.MOVED)
 
     # --- dimensions to other parts
 
@@ -1139,15 +1172,99 @@ class OneFile(GuiBase):
         self.assertIsNone(session.current)
         self.assertIsNone(commands.Convert.active)
 
-    def test_entering_from_an_open_assembly(self):
+    def test_deleting_the_edited_part_ends_the_context(self):
+        for name in ("HousingLink", "Assembly"):
+            with self.subTest(name):
+                self.edit()
+                self.open_sketch()
+                doc = self.asm.Document
+                doc.openTransaction("Delete")
+                doc.removeObject(name)
+                doc.commitTransaction()
+                settle(100)
+                self.assertIsNone(session.current)
+                self.assertFalse(Gui.Control.activeDialog(Gui.getDocument(doc.Name)))
+                while doc.getObject(name) is None:  # closing the sketch is a step too
+                    doc.undo()
+                settle(100)
+
+    def test_closing_the_parts_file_ends_the_context(self):
+        self.edit()
+        self.open_sketch()
+        App.closeDocument(self.box.Document.Name)
+        settle(100)
+        self.assertIsNone(session.current)
+        if self.split:  # else the assembly is gone too
+            self.assertFalse(Gui.Control.activeDialog(Gui.getDocument(self.asm.Document.Name)))
+
+    def test_an_open_assembly_is_closed_in_the_context_and_opened_after(self):
         gui_doc = Gui.getDocument(self.asm.Document.Name)
         gui_doc.setEdit(self.asm)
         self.edit()
         self.assertIsNotNone(session.current)
         self.assertIsNone(gui_doc.getInEdit())
-        Gui.runCommand("InContext_Exit")
-        # Not reopened: see Session.enter.
+        self.open_sketch()
+        self.close_sketch()  # FreeCAD opens the assembly again here
         self.assertIsNone(gui_doc.getInEdit())
+        self.assertIsNotNone(session.current)
+        Gui.runCommand("InContext_Exit")
+        settle()
+        self.assertEqual(gui_doc.getInEdit(), self.asm.ViewObject)
+
+    def test_opening_the_assembly_ends_the_context(self):
+        gui_doc = Gui.getDocument(self.asm.Document.Name)
+        self.edit()
+        gui_doc.setEdit(self.asm)
+        settle()
+        self.assertIsNone(session.current)
+        self.assertEqual(gui_doc.getInEdit(), self.asm.ViewObject)
+
+    def test_an_open_sketch_stays_open(self):
+        self.open_sketch()
+        Gui.Selection.clearSelection()
+        Gui.runCommand("InContext_Edit")
+        settle()
+        self.assertEqual(self.problems, [])
+        self.assertEqual(session.current.path, "HousingLink.")
+        self.assertIsNotNone(session.edited_sketch())
+
+    def test_no_crash_after_an_assembly_was_open_twice(self):
+        """FreeCAD 26.3 crashes by itself here, see crashguard.py."""
+        window = Gui.getMainWindow()
+        workbenches = "PartDesignWorkbench", "PartWorkbench", "AssemblyWorkbench"
+        count = window.receivers(crashguard.SIGNAL)
+        for _ in range(2):  # it must still work the second time
+            doc = App.newDocument("Twice")
+            asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+            sketch = doc.addObject("Sketcher::SketchObject", "Sketch")
+            doc.recompute()
+            gui_doc = Gui.getDocument(doc.Name)
+            gui_doc.setEdit(asm)
+            settle(100)
+            self.assertTrue(self.solver_panel())
+            gui_doc.setEdit(sketch)
+            gui_doc.resetEdit()  # FreeCAD opens the assembly again
+            settle(100)
+            self.assertTrue(self.solver_panel())
+            gui_doc.resetEdit()
+            settle(100)
+            self.assertFalse(self.solver_panel())
+            self.assertEqual(window.receivers(crashguard.SIGNAL), count + 2)
+            App.closeDocument(doc.Name)
+            self.assertEqual(window.receivers(crashguard.SIGNAL), count)
+            for name in workbenches:
+                Gui.activateWorkbench(name)
+                settle(100)
+                self.assertEqual(
+                    toolbar._toolbar.isVisible(), name in toolbar.WORKBENCHES)
+
+    @staticmethod
+    def solver_panel():
+        # processEvents leaves out widgets that are waiting to be deleted.
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        return any(
+            w.metaObject().className() == "AssemblyGui::TaskAssemblyMessages"
+            for w in Gui.getMainWindow().findChildren(QtWidgets.QWidget))
 
     # --- panel
 
@@ -1198,6 +1315,58 @@ class SeparateFiles(OneFile):
 
     def test_fading_does_not_mark_the_file_as_changed(self):
         self.skipTest("same code as with one file")
+
+
+    # --- files
+
+    def save_and_close(self):
+        for doc in (self.ring.Document, self.box.Document, self.asm.Document):
+            doc.save()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+
+    def file(self, name):
+        return os.path.join(self.folder, name + ".FCStd")
+
+    def test_size_changed_while_the_part_was_closed(self):
+        self.convert_edge()
+        session.leave()
+        self.save_and_close()
+        # FreeCAD only notices this by itself if Bearing is not opened first.
+        for od, order in ((36, ["Arm"]), (40, ["Bearing", "Arm"]), (44, ["Housing"])):
+            with self.subTest(order):
+                settle(1100)  # FreeCAD compares the times of saving, in seconds
+                doc = App.openDocument(self.file("Bearing"))
+                parts.set_od(doc.Bearing, od)
+                doc.recompute()
+                doc.save()
+                App.closeDocument(doc.Name)
+                for name in order:
+                    App.openDocument(self.file(name))
+                seat = App.getDocument("Housing").Seat
+                settle(300)
+                self.assertAlmostEqual(seat.ExternalGeo[2].Radius, od / 2, 5)
+                for name in list(App.listDocuments()):
+                    App.closeDocument(name)
+
+    def test_opening_unchanged_files_does_not_mark_them_as_changed(self):
+        self.convert_edge()
+        session.leave()
+        self.save_and_close()
+        App.openDocument(self.file("Arm"))
+        settle(300)
+        self.assertEqual([n for n in App.listDocuments() if Gui.getDocument(n).Modified], [])
+
+    def test_links_survive_save_as(self):
+        ref = self.convert_edge()
+        session.leave()
+        self.asm.Document.saveAs(self.file("Arm2"))
+        self.assertEqual(ref.AssemblyFile, "Arm2.FCStd")
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+        os.mkdir(os.path.join(self.folder, "parts"))
+        self.box.Document.saveAs(self.file("parts/Housing2"))
+        self.assertEqual(ref.AssemblyFile, "../Arm2.FCStd")
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
 
 
 class Nested(GuiBase):
