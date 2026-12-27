@@ -16,8 +16,9 @@ from FreeCAD import Placement, Rotation, Vector
 from PySide import QtCore, QtGui, QtWidgets
 from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
+import Part
 import parts
-from freecad_incontext import commands, core, panel, session
+from freecad_incontext import commands, core, dimension, panel, session
 
 
 def settle(ms=60):
@@ -337,6 +338,256 @@ class OneFile(GuiBase):
         doc.redo()
         settle(300)
         self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
+
+    # --- dimensions to other parts
+
+    def on_box(self, x, y, z=15):
+        return core.frame(self.asm, "HousingLink.").multVec(Vector(x, y, z))
+
+    def start_dimension(self, command="InContext_Dimension"):
+        """An open sketch with a loose 8 mm circle, and the Dimension tool on."""
+        self.seat.addGeometry(Part.Circle(Vector(-12, -10, 0), Vector(0, 0, 1), 4))
+        self.box.Document.recompute()
+        self.edit()
+        self.open_sketch()
+        Gui.runCommand(command)
+        settle()
+        self.assertIsNotNone(dimension.active)
+
+    hole = (-16, -10)  # on the loose circle
+    free = (-20, -20)  # nothing here, on the housing's face
+
+    def place(self, value, at=free):
+        """Click empty space and type the value in FreeCAD's box."""
+        typed = []
+
+        def answer(tries=100):
+            box = QtWidgets.QApplication.activeModalWidget()
+            if box is None:
+                if tries and not typed:
+                    QtCore.QTimer.singleShot(50, lambda: answer(tries - 1))
+                return
+            field = box.findChild(QtWidgets.QAbstractSpinBox).findChild(QtWidgets.QLineEdit)
+            field.selectAll()
+            QtTest.QTest.keyClicks(field, value)
+            typed.append(box.windowTitle())
+            box.accept()
+
+        QtCore.QTimer.singleShot(50, answer)
+        self.click(self.on_box(*at))
+        settle(100)
+        self.assertEqual(len(typed), 1, "no value box")
+
+    def finish_dimension(self):
+        surface = self.view.graphicsView().viewport()
+        QtTest.QTest.keyClick(surface, QtCore.Qt.Key_Escape)
+        settle()
+        self.hover(QtCore.QPoint(5, 5))
+        self.assertIsNone(dimension.active)
+        self.assertIsNotNone(session.edited_sketch())
+
+    def gap(self):
+        """Between the loose circle and the bearing's outer edge, in the sketch."""
+        circle, ring = self.seat.Geometry[0], self.seat.ExternalGeo[2]
+        return circle.Center.distanceToPoint(ring.Center) - circle.Radius - ring.Radius
+
+    def check_gap(self):
+        rows = [(c.Type, round(c.Value, 5)) for c in self.seat.Constraints]
+        self.assertEqual(rows, [("Distance", 3)])
+        self.assertAlmostEqual(self.gap(), 3, 5)
+        ref, = core.references(self.box)
+        self.assertEqual(self.seat.ExternalGeometry, [(ref, ("Edge3",))])
+        self.assertEqual(self.problems, [])
+        return ref
+
+    def test_dimension_to_another_part(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.assertEqual(self.hover_text, "Dimension to Bearing, Edge3")
+        self.place("3 mm")
+        self.finish_dimension()
+        self.check_gap()
+        self.assertEqual(len(self.seat.Shape.Edges), 1)  # the guide is not in the profile
+
+    def test_dimension_other_part_first(self):
+        self.start_dimension()
+        self.click(self.on_ring())
+        self.click(self.on_box(*self.hole))
+        self.place("3 mm")
+        self.finish_dimension()
+        self.check_gap()
+
+    def test_dimension_follows_size_and_waits_for_moves(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.place("3 mm")
+        self.finish_dimension()
+        ref = self.check_gap()
+        self.close_sketch()
+        parts.set_od(self.ring, 35)
+        commands.recompute(self.ring, self.box)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 17.5, 5)
+        self.assertAlmostEqual(self.gap(), 3, 5)
+        item = self.asm.Document.BearingLink
+        item.Placement = parts.HOUSING_AT.multiply(Placement(Vector(8, 1, 15), Rotation()))
+        commands.recompute(self.box)
+        self.assertEqual(core.state(ref), core.MOVED)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Center.x, 5, 5)
+        Gui.runCommand("InContext_UpdatePosition")
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Center.x, 8, 5)
+        self.assertAlmostEqual(self.gap(), 3, 5)
+
+    def test_dimension_with_the_native_tools(self):
+        """FreeCAD's button, and the action behind its menu entry and D key."""
+        self.edit()
+        self.open_sketch()
+        button = next(
+            b for b in Gui.getMainWindow().findChildren(QtWidgets.QToolButton)
+            if b.isVisible() and b.defaultAction()
+            and b.defaultAction().objectName() == "Sketcher_CompDimensionTools")
+        action, = Gui.Command.get("Sketcher_Dimension").getAction()
+        self.assertEqual(action.shortcut().toString(), "D")
+        for start in (button.click, action.trigger):
+            start()
+            settle()
+            self.assertIsNotNone(dimension.active)
+            self.finish_dimension()
+        Gui.runCommand("Sketcher_CreateLine")  # another tool is left alone
+        settle()
+        self.assertIsNone(dimension.active)
+
+    def test_two_dimensions_in_a_row(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.place("3 mm")
+        x, y = self.seat.Geometry[0].Center.x, self.seat.Geometry[0].Center.y
+        self.click(self.on_box(x - self.seat.Geometry[0].Radius, y))
+        self.click(self.on_box(-25, 5))  # the housing's own left edge
+        self.assertIn("BlockPad in Housing, Edge", self.hover_text)
+        self.place("5 mm", (-20, 12))
+        self.finish_dimension()
+        self.assertEqual(self.problems, [])
+        self.assertEqual([round(c.Value, 5) for c in self.seat.Constraints], [3, 5])
+        circle = self.seat.Geometry[0]
+        self.assertAlmostEqual(self.gap(), 3, 5)
+        self.assertAlmostEqual(circle.Center.x - circle.Radius, -20, 5)
+        self.assertEqual(len(core.references(self.box)), 1)
+
+    def test_dimension_to_a_point(self):
+        """The seam of the ring's outer edge is a vertex."""
+        self.start_dimension()
+        self.click(self.on_box(-12, -10))  # the circle's centre
+        self.click(self.on_ring(angle=0))
+        self.assertIn("Bearing, Vertex", self.hover_text)
+        self.place("40 mm", (5, -20))
+        self.finish_dimension()
+        self.assertEqual(self.problems, [])
+        self.assertEqual([round(c.Value, 5) for c in self.seat.Constraints], [40])
+
+    def test_dimension_to_an_edge_seen_end_on(self):
+        """It is a dot in the sketch. FreeCAD's tool crashes if given one."""
+        shape = self.box.Document.BlockPad.Shape
+        upright = next(
+            f"Edge{i + 1}" for i, e in enumerate(shape.Edges)
+            if abs(e.tangentAt(e.FirstParameter).z) > 0.9 and e.BoundBox.XMax < 0 > e.BoundBox.YMax)
+        self.start_dimension()
+        self.click(self.on_box(-12, -10))
+        dimension.active.pick("HousingLink.BlockPad." + upright)
+        settle()
+        self.place("20 mm", (-20, 5))
+        self.finish_dimension()
+        self.assertEqual(self.problems, [])
+        self.assertEqual([round(c.Value, 5) for c in self.seat.Constraints], [20])
+        (_, (corner,)), = self.seat.ExternalGeometry
+        self.assertTrue(corner.startswith("Vertex"))
+
+    def test_cancelled_dimension_leaves_nothing(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.assertEqual(len(core.references(self.box)), 1)
+        QtTest.QTest.keyClick(self.view.graphicsView().viewport(), QtCore.Qt.Key_Escape)
+        settle()
+        self.assertIsNotNone(dimension.active)  # the first Esc only drops the picks
+        self.finish_dimension()
+        self.assertEqual(self.seat.Constraints, [])
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(core.references(self.box), [])
+
+    def test_closing_the_sketch_ends_dimensioning(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.close_sketch()
+        settle()
+        self.assertIsNone(dimension.active)
+        self.assertEqual(self.seat.Constraints, [])
+        self.assertEqual(core.references(self.box), [])
+
+    def test_undo_a_dimension(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.place("3 mm")
+        self.finish_dimension()
+        doc = self.box.Document
+        doc.undo()
+        self.assertEqual(self.seat.Constraints, [])
+        self.assertAlmostEqual(self.seat.Geometry[0].Center.x, -12, 5)
+        doc.undo()
+        self.assertEqual(core.references(self.box), [])
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        doc.redo()
+        doc.redo()
+        settle()
+        self.check_gap()
+
+    def test_dimension_loop_is_refused(self):
+        self.convert_edge()
+        session.leave()
+        probe = parts.sketch_on_xy(self.ring, "Probe", 7)
+        probe.addGeometry(Part.Circle(Vector(0, 0, 0), Vector(0, 0, 1), 4))
+        self.ring.Document.recompute()
+        self.edit("BearingLink.")
+        self.open_sketch("BearingLink.Probe.")
+        Gui.runCommand("InContext_Dimension")
+        settle()
+        count = len(self.ring.Document.Objects)
+        self.click(self.on_ring(radius=4))
+        self.click(self.on_box(-25, -10))
+        self.assertEqual(len(self.problems), 1)
+        self.assertIn("Housing depends on Bearing", self.problems[0])
+        self.assertEqual(len(self.ring.Document.Objects), count)
+        self.assertIsNotNone(dimension.active)
+
+    def test_convert_and_dimension_take_turns(self):
+        self.start_dimension()
+        Gui.runCommand("InContext_Convert")
+        settle()
+        self.assertIsNone(dimension.active)
+        self.assertIsNotNone(commands.Convert.active)
+        Gui.runCommand("Sketcher_Dimension")
+        dimension.begin_soon()
+        settle()
+        self.assertIsNone(commands.Convert.active)
+        self.assertIsNotNone(dimension.active)
+
+    def test_guide_used_by_a_dimension_survives_saving(self):
+        self.start_dimension()
+        self.click(self.on_box(*self.hole))
+        self.click(self.on_ring())
+        self.place("3 mm")
+        self.finish_dimension()
+        self.close_sketch()
+        doc = self.box.Document
+        doc.saveAs(doc.FileName or os.path.join(self.folder, "one.FCStd"))
+        copy = shutil.copy(doc.FileName, os.path.join(self.folder, "copy.FCStd"))
+        again = App.openDocument(copy, hidden=True, temporary=True)
+        self.assertEqual([c.Value for c in again.Seat.Constraints], [3])
+        self.assertEqual(len(again.Seat.ExternalGeometry), 1)
 
     # --- leaving
 

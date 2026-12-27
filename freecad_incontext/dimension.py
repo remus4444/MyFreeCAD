@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Dimensions straight to other parts, without converting edges first.
+
+FreeCAD's own Dimension tool takes edges of the part being edited, but not of
+other parts. While that tool runs in a sketch opened from an assembly, this
+watches the clicks. For an edge or point of another part it adds a guide linked
+to it, and hands that to the tool. The preview, the label and the value box
+are all FreeCAD's.
+"""
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtWidgets
+
+from . import core, picker, session
+
+TOOL = "Sketcher_Dimension"
+GROUP = "Sketcher_CompDimensionTools"
+HINT = "Click sketch geometry, or an edge or point of any part. Esc: finish."
+_LEFT = QtCore.Qt.LeftButton
+_PRESS = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick)
+
+active = None  # the running Helper, if any
+
+
+class Helper(picker.Picker):
+    """Feeds the running Dimension tool with geometry of the whole assembly."""
+
+    kinds = ("Vertex", "Edge")
+
+    def __init__(self, asm, path, sketch):
+        super().__init__(asm, path + sketch.Name + ".", None, None)
+        self.asm_path, self.sketch = path, sketch
+        self.cursor = self.surface.cursor()
+        self.picked = set()  # what the tool has so far for this dimension
+        self.guides = []  # (object, element) added here
+        self.links = []  # references made here
+        self.handled = False  # the button that is down was dealt with here
+
+    def tool_runs(self):
+        """FreeCAD does not say when a tool ends, but its cursor goes away."""
+        now = self.surface.cursor()
+        if is_tool_cursor(now):
+            return now.pixmap().cacheKey() == self.cursor.pixmap().cacheKey()
+        # The view can replace the cursor for a moment. The tool's hint in the
+        # status bar stays until the end.
+        hint = Gui.getMainWindow().findChild(QtWidgets.QLabel, "hintLabel")
+        return bool(hint and hint.text())
+
+    def start(self):
+        self.running = True
+        QtWidgets.QApplication.instance().installEventFilter(self)
+        _say(HINT)
+
+    def stop(self):
+        global active
+        if not self.running:
+            return
+        self.running = False
+        active = None
+        QtWidgets.QApplication.instance().removeEventFilter(self)
+        _say("")
+        try:
+            if self.hovered:
+                Gui.Selection.clearPreselection()
+            remove_unused(self.sketch, self.guides, self.links)
+        except (ReferenceError, RuntimeError):
+            pass  # the file was closed
+
+    def check(self):
+        try:
+            if self.running and not self.tool_runs():
+                self.stop()
+        except RuntimeError:  # the view is gone
+            self.stop()
+
+    # --- mouse and keys
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+            if event.key() == QtCore.Qt.Key_Escape:
+                self.picked.clear()
+                QtCore.QTimer.singleShot(0, self.check)
+            return False
+        if watched is not self.surface:
+            return False
+        if kind == QtCore.QEvent.MouseMove and not event.buttons():
+            if self._in_sketch():
+                # The sketch does not take this back when the mouse moves off.
+                Gui.Selection.clearPreselection()
+            # After the sketch has looked for its own geometry there.
+            position = event.position()
+            QtCore.QTimer.singleShot(0, lambda: self._hover(position))
+        elif kind in _PRESS and event.button() == _LEFT:
+            self.handled = self._press(event.position())
+            return self.handled
+        elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == _LEFT:
+            handled, self.handled = self.handled, False
+            return handled
+        return False
+
+    def _in_sketch(self):
+        """The sketch geometry under the mouse, as FreeCAD sees it."""
+        found = Gui.Selection.getPreselection()
+        name = found.SubElementNames[0] if found and found.SubElementNames else ""
+        element = name[len(self.own_path):] if name.startswith(self.own_path) else ""
+        return "" if element.startswith("Constraint") else element
+
+    def _find(self, position):
+        # With two picks, the next click is for placing the label.
+        return self.find(position) if len(self.picked) < 2 else None
+
+    def _hover(self, position):
+        self.check()
+        if not self.running:
+            return
+        if self._in_sketch():
+            self.hovered = None  # already lit up by the sketch
+            return
+        hit = self._find(position)
+        name = hit["SubName"] if hit else None
+        if hit:
+            # The last number says it comes from the tree. The tool would refuse
+            # another part's edge under the mouse.
+            Gui.Selection.setPreselection(self.asm, name, hit["x"], hit["y"], hit["z"], 1)
+        elif self.hovered:
+            Gui.Selection.clearPreselection()
+        if name != self.hovered:
+            self.hovered = name
+            _say(self._describe(name) if name else HINT)
+
+    def _describe(self, subname):
+        try:
+            _, source, element = self._source(subname)
+        except core.InContextError as error:
+            return str(error)
+        return f"Dimension to {core.name_of(source)}, {element}"
+
+    def _press(self, position):
+        self.check()
+        if not self.running:
+            return False
+        element = self._in_sketch()
+        if element:
+            self.picked ^= {element}  # a second click takes it back
+            return False
+        hit = self._find(position)
+        if hit:
+            name = hit["SubName"]
+            # Let this event finish before changing the document.
+            QtCore.QTimer.singleShot(0, lambda: self.running and self.pick(name))
+            return True
+        self.picked.clear()  # empty space: the tool places the label
+        return False
+
+    # --- linking
+
+    def _source(self, subname):
+        """(path, object, element). The path is empty for the edited part."""
+        if not subname.startswith(self.asm_path):
+            found = core.split_pick(self.asm, subname)
+            if not found:
+                raise core.InContextError("Pick an edge or a point of a part.")
+            return found
+        owner, _, element = subname.rpartition(".")
+        feature = core.resolve(self.asm, owner + ".")
+        if core.is_body(feature):
+            feature = feature.Tip
+        if feature is None or self.sketch in feature.OutListRecursive:
+            raise core.InContextError(
+                "This edge is made from the sketch you are editing, so the sketch cannot use it.")
+        return "", feature, element
+
+    def pick(self, subname):
+        doc = self.sketch.Document
+        body = core.body_of(self.sketch)
+        try:
+            path, source, element = self._source(subname)
+            if path:
+                core.check_loop(body, source)
+        except core.InContextError as error:
+            _explain(error)
+            return
+        # Drops the tool's unfinished preview, which would end up in our undo
+        # step. The tool makes a new one with every pick.
+        doc.abortTransaction()
+        try:
+            with core.transaction("Link for dimension", doc):
+                if path:
+                    known = core.references(body)
+                    source = core.add_reference(self.asm, body, self.asm_path, source, path)
+                    element = core.match_element(source, element)
+                    if source not in known:
+                        self.links.append(source)
+                added = core.add_external(self.sketch, source, element)
+                if core.looks_like_a_point(self.sketch, source, element):
+                    # An edge seen end-on. The tool would crash FreeCAD with it.
+                    if added:
+                        core.remove_external(self.sketch, source, element)
+                    element = core.end_of(source, element)
+                    added = core.add_external(self.sketch, source, element)
+                if added:
+                    self.guides.append((source, element))
+                    doc.recompute()
+        except core.InContextError as error:
+            self.picked.clear()  # the tool starts over without its preview
+            _explain(error)
+            return
+        self.picked.add(core.external_name(self.sketch, source, element) or subname)
+        Gui.Selection.addSelection(doc.Name, source.Name, element)
+
+
+def remove_unused(sketch, guides, links):
+    """Take out guides that no dimension ended up using, and their links."""
+    unused = [g for g in guides if core.is_unused_external(sketch, *g)]
+    if not unused:
+        return
+    doc = sketch.Document
+    with core.transaction("Remove unused links", doc):
+        for source, element in unused:
+            core.remove_external(sketch, source, element)
+        for ref in links:
+            if all(user == core.body_of(ref) for user in ref.InList):
+                doc.removeObject(ref.Name)
+        doc.recompute()
+
+
+# --- starting --------------------------------------------------------------
+
+_say = _explain = _stop_others = None
+_hooked = []  # keeps the actions alive
+
+
+def is_tool_cursor(cursor):
+    return cursor.shape() == QtCore.Qt.BitmapCursor and not cursor.pixmap().isNull()
+
+
+def _begin():
+    """Called right after the tool was started, by whatever button or key."""
+    global active
+    if active and active.tool_runs():
+        return
+    if active:
+        active.stop()
+    asm, path, sketch = session.edited_sketch() or (None, "", None)
+    if asm is None or core.body_of(sketch) is None:
+        return  # not opened from an assembly; the tool works as always
+    _stop_others()
+    helper = Helper(asm, path, sketch)
+    if is_tool_cursor(helper.cursor):
+        active = helper
+        active.start()
+
+
+def begin_soon(*_):
+    QtCore.QTimer.singleShot(0, _begin)
+
+
+def stop():
+    if active:
+        active.stop()
+
+
+def hook():
+    """Notice when FreeCAD's own Dimension button, menu or shortcut is used."""
+    command = Gui.Command.get(TOOL)
+    actions = list((command.getAction() if command else None) or ())
+    # The toolbar button is a group of tools and has an action of its own.
+    for bar in Gui.getMainWindow().findChildren(QtWidgets.QToolBar):
+        actions += [action for action in bar.actions() if action.objectName() == GROUP]
+    for action in actions:
+        if action not in _hooked:
+            action.triggered.connect(begin_soon)
+            _hooked.append(action)
+
+
+class _GuiObserver:
+    def slotInEdit(self, _):
+        QtCore.QTimer.singleShot(0, hook)
+
+    def slotResetEdit(self, _):
+        if active:
+            QtCore.QTimer.singleShot(0, stop)
+
+
+_observer = _GuiObserver()
+
+
+def install(say, explain, stop_others):
+    global _say, _explain, _stop_others
+    _say, _explain, _stop_others = say, explain, stop_others
+    Gui.addDocumentObserver(_observer)

@@ -7,12 +7,13 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, picker, session
+from . import core, dimension, picker, session
 
 ICONS = os.path.join(os.path.dirname(__file__), "resources", "icons")
 COMMANDS = [
     "InContext_Edit",
     "InContext_Convert",
+    "InContext_Dimension",
     "InContext_UpdatePosition",
     "InContext_References",
     "InContext_Exit",
@@ -107,6 +108,7 @@ class Convert(Command):
             session.enter(asm, path, body, in_sketch=True)
         if Gui.Command.get("Sketcher_StopOperation"):
             Gui.runCommand("Sketcher_StopOperation")
+        dimension.stop()
 
         def pick(subname, guide):
             self.pick(asm, path, body, sketch, subname, guide)
@@ -144,6 +146,23 @@ class Convert(Command):
             say(f"Linked to {core.name_of(source)}" if added else "Already in this sketch")
         except core.InContextError as error:
             explain(error)
+
+
+class Dimension(Command):
+    text = "Smart Dimension"
+    tip = (
+        "FreeCAD's Dimension tool, for the whole assembly. Click your sketch, then an edge or "
+        "point of any part, then empty space to place the dimension. Esc to finish."
+    )
+    pixmap = "dimension"
+
+    def IsActive(self):
+        return session.edited_sketch() is not None
+
+    def run(self):
+        Convert.stop()
+        Gui.runCommand(dimension.TOOL)
+        dimension.begin_soon()
 
 
 class UpdatePosition(Command):
@@ -231,6 +250,8 @@ _watcher = _SketchWatcher()
 
 
 def install():
-    for name, command in zip(COMMANDS, (Edit, Convert, UpdatePosition, References, Exit)):
+    classes = (Edit, Convert, Dimension, UpdatePosition, References, Exit)
+    for name, command in zip(COMMANDS, classes):
         Gui.addCommand(name, command())
     Gui.addDocumentObserver(_watcher)
+    dimension.install(say, lambda error: explain(error), Convert.stop)

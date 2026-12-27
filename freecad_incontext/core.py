@@ -461,15 +461,67 @@ def add_to_sketch(sketch, ref, element, defining=False):
     pocketed. Otherwise it is only a guide. Returns False if the sketch already
     has the element.
     """
-    element = match_element(ref, element)
-    for obj, elements in sketch.ExternalGeometry:
-        if obj == ref and element in elements:
-            return False
+    return add_external(sketch, ref, match_element(ref, element), defining)
+
+
+def add_external(sketch, obj, element, defining=False):
+    """Add an element of an object in the same body. False if already there."""
+    if _has_external(sketch, obj, element):
+        return False
     try:
-        sketch.addExternal(ref.Name, element, defining)
+        sketch.addExternal(obj.Name, element, defining)
     except (ValueError, RuntimeError) as err:
         raise InContextError(f"FreeCAD could not add {element} to {sketch.Label}.") from err
     return True
+
+
+def _has_external(sketch, obj, element):
+    return any(o == obj and element in names for o, names in sketch.ExternalGeometry)
+
+
+def _external_numbers(sketch, obj, element):
+    """The numbers that constraints use for this external geometry."""
+    if not _has_external(sketch, obj, element):
+        return []
+    entries = [(o, name) for o, names in sketch.ExternalGeometry for name in names]
+    refs = list(dict.fromkeys(ext.Ref for ext in _external_flags(sketch) if ext.Ref))
+    ref = refs[entries.index((obj, element))]
+    return [
+        -1 - i for i, geometry in enumerate(sketch.ExternalGeo)
+        if any(getattr(ext, "Ref", None) == ref for ext in geometry.getExtensions())
+    ]
+
+
+def external_name(sketch, obj, element):
+    """What the sketch calls an external edge, or None."""
+    numbers = _external_numbers(sketch, obj, element)
+    return f"ExternalEdge{-2 - numbers[0]}" if numbers and element.startswith("Edge") else None
+
+
+def looks_like_a_point(sketch, obj, element):
+    """Whether an edge points straight at the sketch, and so shrinks to a dot."""
+    numbers = _external_numbers(sketch, obj, element)
+    return element.startswith("Edge") and any(
+        sketch.ExternalGeo[-1 - n].TypeId == "Part::GeomPoint" for n in numbers)
+
+
+def end_of(obj, edge):
+    """The name of a point at the end of an edge."""
+    shape = obj.Shape
+    end = shape.getElement(edge).Vertexes[0]
+    return next(f"Vertex{i + 1}" for i, v in enumerate(shape.Vertexes) if v.isSame(end))
+
+
+def is_unused_external(sketch, obj, element):
+    numbers = _external_numbers(sketch, obj, element)
+    return bool(numbers) and not any(
+        n in numbers for c in sketch.Constraints for n in (c.First, c.Second, c.Third))
+
+
+def remove_external(sketch, obj, element):
+    numbers = _external_numbers(sketch, obj, element)
+    if numbers:
+        sketch.delExternal(-3 - numbers[0])
 
 
 def _external_flags(sketch):

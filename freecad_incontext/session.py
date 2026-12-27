@@ -226,9 +226,89 @@ def show_dependents(sketch):
             obj.ViewObject.Visibility = True
 
 
+class _Eyes(QtCore.QObject):
+    """Lets a sketch find its own geometry when its part is in another file.
+
+    To see what is under the mouse, FreeCAD 26.3 takes the placement, the
+    camera and the window size from the sketch's own file. Those are wrong
+    while it is edited through an assembly, so they are copied over from there.
+    """
+
+    def __init__(self, asm, sketch):
+        super().__init__()
+        self.own = Gui.getDocument(sketch.Document.Name)
+        self.edited = Gui.getDocument(asm.Document.Name)
+        self.view = self.edited.activeView()
+        self.surface = self.view.graphicsView().viewport()
+        self.own.EditingTransform = self.edited.EditingTransform
+        # Only there if the part is open in a tab of its own.
+        self.tabs = [
+            (view, view.getCamera(), coin.SbViewportRegion(self._scene(view).getViewportRegion()))
+            for view in self.own.mdiViewsOfType("Gui::View3DInventor")
+        ]
+        self.copied = None
+        if self.tabs:
+            self.surface.installEventFilter(self)
+            self._copy()
+
+    @staticmethod
+    def _scene(view):
+        return view.getViewer().getSoRenderManager()
+
+    def eventFilter(self, _, event):
+        if event.type() in (QtCore.QEvent.MouseMove, QtCore.QEvent.MouseButtonPress):
+            self._copy()
+        return False
+
+    def _copy(self):
+        state = self.view.getCamera(), self.view.getSize()
+        if state == self.copied:
+            return
+        self.copied = state
+        for tab, _, _ in self.tabs:
+            self._scene(tab).setViewportRegion(self._scene(self.view).getViewportRegion())
+            tab.setCamera(state[0])
+        # Has the sketch draw its axes again, now in the right length.
+        self.view.getCameraNode().touch()
+
+    def close(self):
+        try:
+            if self.tabs:
+                self.surface.removeEventFilter(self)
+            self.own.EditingTransform = App.Matrix()
+            for tab, camera, region in self.tabs:
+                self._scene(tab).setViewportRegion(region)
+                tab.setCamera(camera)
+        except (ReferenceError, RuntimeError):
+            pass  # closed meanwhile
+
+
+_eyes = None
+
+
+def _close_eyes():
+    global _eyes
+    eyes, _eyes = _eyes, None
+    if eyes:
+        eyes.close()
+
+
+def _open_eyes():
+    global _eyes
+    _close_eyes()
+    asm, _, sketch = edited_sketch() or (None, "", None)
+    if asm and asm.Document != sketch.Document:
+        _eyes = _Eyes(asm, sketch)
+
+
 class _GuiObserver:
+    def slotResetEdit(self, _):
+        _close_eyes()
+
     def slotInEdit(self, view_provider):
         obj = getattr(view_provider, "Object", None)
+        if core.is_sketch(obj):
+            _open_eyes()
         if current and core.is_sketch(obj) and core.body_of(obj) == current.body:
             show_dependents(obj)
 

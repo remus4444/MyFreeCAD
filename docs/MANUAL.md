@@ -4,7 +4,7 @@ Edit a part while you see the rest of the assembly, and link its sketches to the
 
 > **The one rule.** If a part you linked to changes *size*, your part follows. If it only *moves*, your part stays as it is until you press **Update Position**.
 
-**Contents:** [The toolbar](#the-toolbar) · [First part](#your-first-in-context-part) · [Changing a size](#changing-a-size) · [Moving the assembly](#moving-the-assembly) · [One sketch that drives everything](#one-sketch-that-drives-everything) · [References panel](#the-references-panel) · [Circular references](#circular-references) · [When something goes wrong](#when-something-goes-wrong)
+**Contents:** [The toolbar](#the-toolbar) · [First part](#your-first-in-context-part) · [Dimensions to other parts](#dimensions-to-other-parts) · [Changing a size](#changing-a-size) · [Moving the assembly](#moving-the-assembly) · [One sketch that drives everything](#one-sketch-that-drives-everything) · [References panel](#the-references-panel) · [Circular references](#circular-references) · [When something goes wrong](#when-something-goes-wrong)
 
 To install, see the [README](../README.md#install).
 
@@ -12,15 +12,16 @@ To install, see the [README](../README.md#install).
 
 It shows up in the Assembly, Part Design and Sketcher workbenches.
 
-![The In-Context toolbar with its five buttons numbered](images/toolbar.png)
+![The In-Context toolbar with its six buttons numbered](images/toolbar.png)
 
 | | Button | What it does |
 |---|---|---|
 | 1 | **Edit in Context** | Edits the selected part where it sits in the assembly |
 | 2 | **Convert Entities** | Links edges, faces or points of other parts into your sketch |
-| 3 | **Update Position** | Moves the links to where the other parts are now |
-| 4 | **References** | Shows what the part depends on |
-| 5 | **Exit Context** | Goes back to the assembly |
+| 3 | **Smart Dimension** | Dimensions your sketch to edges and points of any part |
+| 4 | **Update Position** | Moves the links to where the other parts are now |
+| 5 | **References** | Shows what the part depends on |
+| 6 | **Exit Context** | Goes back to the assembly |
 
 ## Your first in-context part
 
@@ -61,6 +62,34 @@ Press **Pocket**, set the length to 6 mm (1) and press **OK** (2).
 Press **Exit Context** (1). The faded parts come back.
 
 ![The finished seat, with Exit Context marked](images/exit.png)
+
+## Dimensions to other parts
+
+You can dimension straight to another part, without converting its edges first. This puts a screw hole 5 mm from the bearing.
+
+1. Edit the housing in context, start a sketch and draw a circle for the hole.
+2. Press **Smart Dimension** (1), or **D** on the keyboard.
+3. Click your circle (2), then the outer edge of the bearing (3). The bottom left corner says what you are pointing at: *Dimension to Bearing, Edge3*.
+
+![Smart Dimension is on, the circle is picked and the bearing's edge lights up](images/dimension-pick.png)
+
+4. Click empty space to place the dimension. Type 5 and press **OK**.
+
+![The value box](images/dimension-value.png)
+
+The hole now stays 5 mm from the bearing. Go on with the next dimension, or press **Esc** to finish.
+
+![The finished dimension of 5 mm between the hole and the bearing](images/dimension-done.png)
+
+The dashed purple line is only a guide. FreeCAD needs it to hold the dimension, and it is not part of the profile. If you cancel, it goes away by itself.
+
+Good to know:
+
+- You can click the two things in either order. Edges, circles and corner points all work, also those of the part you are editing.
+- The one rule applies here too: a new bearing size moves the hole, a moved bearing waits for **Update Position**.
+- An edge that points straight at you counts as a point.
+- To undo, press ⌘Z twice (Ctrl+Z): once for the dimension, once for the link.
+- If you delete a dimension later, delete its dashed guide too if you no longer need it.
 
 ## Changing a size
 
@@ -145,7 +174,8 @@ Reference both from a third thing instead, such as a driving sketch.
 
 | You see | Do this |
 |---|---|
-| Convert Entities is greyed out | Open a sketch first |
+| Convert Entities or Smart Dimension is greyed out | Open a sketch first |
+| Smart Dimension ignores an edge | Something may be in front of it. Hide that part in the tree, or turn the view |
 | "Open this sketch from the assembly" | You opened the part on its own. Select it in the assembly and press Edit in Context |
 | "Save … first" | Save every part once before linking parts in different files |
 | "… is not the finished shape of …" | You clicked an earlier step of that part. Show its last feature and click that |

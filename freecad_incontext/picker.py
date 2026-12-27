@@ -16,6 +16,8 @@ _KINDS = ("Vertex", "Edge", "Face")
 class Picker(QtCore.QObject):
     """Calls on_pick(subname, guide) for clicks on other parts of asm."""
 
+    kinds = _KINDS  # what can be picked, best first
+
     def __init__(self, asm, own_path, on_pick, on_stop, on_hover=None):
         super().__init__()
         self.asm, self.own_path = asm, own_path
@@ -69,9 +71,10 @@ class Picker(QtCore.QObject):
         near = [
             h for h in hits
             if h["SubName"].rpartition(".")[0] == owner and depth(h) - depth(front) < slack
+            and h["Component"].startswith(self.kinds)
         ]
-        return min(near, key=lambda h: next(
-            i for i, kind in enumerate(_KINDS) if h["Component"].startswith(kind)))
+        return min(near, default=None, key=lambda h: next(
+            i for i, kind in enumerate(self.kinds) if h["Component"].startswith(kind)))
 
     def _pixel(self):
         """Size of one pixel in mm at the focal point."""

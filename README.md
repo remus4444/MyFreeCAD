@@ -21,6 +21,7 @@ The **In-Context** toolbar shows up in Part Design, Sketcher and Assembly.
 |---|---|
 | Edit in Context | Edits the selected part in place. Other parts fade but can still be picked. |
 | Convert Entities | With a sketch open, click edges, faces or points of other parts to link them. |
+| Smart Dimension | With a sketch open, dimension it straight to edges or points of any part. |
 | Update Position | Moves the links to where the other parts are now. |
 | References | Shows what the part depends on. Update, freeze or break each link. |
 | Exit Context | Puts the view back as it was. |
@@ -55,7 +56,6 @@ You can link to a sketch in the assembly too. Draw the layout there, then edit e
 
 ## Known limits
 
-- You cannot dimension to another part directly. Convert the edge first, then dimension to that.
 - If the assembly was open for editing, Exit Context leaves it closed. Opening it a second time can crash FreeCAD 26.3, with or without this addon.
 - When a part is in its own file, the undo keys work on that part while you edit it in context. The undo button in FreeCAD's toolbar only looks at the assembly.
 
