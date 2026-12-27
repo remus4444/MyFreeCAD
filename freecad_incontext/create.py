@@ -597,19 +597,26 @@ def _add_layout(spot):
     return sketch
 
 
+def _middle(asm):
+    """The middle of the parts in an assembly, so that they stay in sight."""
+    box = App.BoundBox()
+    for obj in asm.Group:
+        if obj.ViewObject.Visibility and hasattr(obj, "Placement") and not core.is_sketch(obj):
+            box.add(obj.ViewObject.getBoundingBox())
+    return box.Center if box.isValid() else core.frame(asm, "").Base
+
+
 def layout():
     """Layout Sketch was pressed."""
     stop_picking()
-    found = _selected_sketch()
+    spot, found = None, _selected_sketch()
     if not found:
         spot = selected_spot()
         asm = spot.asm if spot else current_assembly()[0]
         sketch = None if spot else next(
             (o for o in asm.Group if core.is_sketch(o) and o.Name.startswith(LAYOUT)), None)
         if sketch is None:
-            spot = spot or spot_at_origin(asm)
-            sketch = _add_layout(spot)
-            _look_at(Gui.getDocument(asm.Document.Name).activeView(), spot.placement.Base)
+            sketch = _add_layout(spot or spot_at_origin(asm))
         found = asm, sketch.Name + "."
     asm, path = found
     session.leave()
@@ -618,6 +625,9 @@ def layout():
         session.stop_editing(gui_doc)
     if not gui_doc.setEdit(asm, 0, path):
         raise core.InContextError("FreeCAD could not open the layout sketch.")
+    if not spot:
+        # FreeCAD looks at the sketch's origin, and the parts can be far from that.
+        _look_at(gui_doc.activeView(), _middle(asm))
 
 
 class _Watcher:

@@ -13,7 +13,7 @@ import Part
 import parts
 import Sketcher
 import test_gui
-from freecad_incontext import commands, core, create, session, settings
+from freecad_incontext import commands, core, corner, create, session, settings
 from test_gui import settle, wait_for_camera
 
 setUpModule, tearDownModule = test_gui.setUpModule, test_gui.tearDownModule
@@ -526,6 +526,19 @@ class OneFile(Base):
         self.house.Placement = Placement()
         self.doc.recompute()
         self.assert_same_place(second.Placement, there)
+
+    def test_layout_keeps_the_parts_in_sight(self):
+        self.layout()
+        settle(300)
+        surface = self.view.graphicsView().viewport()
+        for part in (self.house, self.doc.BearingLink):
+            self.assertTrue(surface.rect().contains(self.on_screen(part.Placement.Base)))
+        self.assertEqual(corner._corner.button.text(), "Exit Sketch")
+        self.assertIn("Layout in Assembly", corner._corner.label.text())
+        corner._corner.button.click()
+        settle(500)
+        self.assertIsNone(session.edited_sketch())
+        self.assertIsNone(corner._corner)
 
     def test_layout_cannot_link_to_parts(self):
         self.layout()
