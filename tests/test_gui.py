@@ -719,6 +719,20 @@ class OneFile(GuiBase):
         self.assertEqual(doc.getBookedTransactionID(), 0)
         self.assertEqual(self.asm.Document.getBookedTransactionID(), 0)
 
+    def test_undo_and_redo_buttons(self):
+        self.convert_edge()
+        commands.Convert.stop()
+        settle(300)
+        undo, redo = (
+            next(b for b in Gui.getMainWindow().findChildren(QtWidgets.QToolButton)
+                 if b.isVisible() and b.defaultAction() and b.defaultAction().data() == name)
+            for name in ("Std_Undo", "Std_Redo"))
+        for button, left in ((undo, 0), (redo, 1)):
+            self.assertTrue(button.isEnabled())
+            QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+            settle(300)
+            self.assertEqual(len(self.seat.ExternalGeometry), left)
+
     def test_feature_is_one_undo_step(self):
         before = self.names()
         doc = self.feature("PartDesign_Pocket")
