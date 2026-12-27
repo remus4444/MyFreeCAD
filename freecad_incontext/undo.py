@@ -119,7 +119,7 @@ class Steps(QtCore.QObject):
         self.own = 0
 
     def stop(self):
-        self.joined = 0
+        self.joined = -1  # so that check() finds the command over
         self.check()
         self.running = False
         if App.getDocument is self.replacement:

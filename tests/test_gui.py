@@ -634,7 +634,10 @@ class OneFile(GuiBase):
         try:
             Gui.runCommand("InContext_Convert")
             self.click(self.on_ring())
+            self.assertEqual(self.hover_text, "Copy from Bearing, Edge3")
+            self.click(self.on_ring())  # not a second one on top
             commands.Convert.stop()
+            self.assertEqual(self.seat.GeometryCount, 1)
             self.assertAlmostEqual(self.seat.Geometry[0].Radius, 16, 5)
             self.assertFalse(self.seat.getConstruction(0))
             self.draw("Sketcher_CreateLine", self.on_ring(radius=10, angle=2),
@@ -707,6 +710,14 @@ class OneFile(GuiBase):
             self.assertEqual(self.names(), before)
             self.assertEqual(doc.UndoNames, [])
             session.leave()
+
+    def test_leaving_with_a_feature_open_ends_its_step(self):
+        doc = self.feature("PartDesign_Pad")
+        session.leave()
+        settle(300)
+        self.assertEqual(doc.UndoNames, ["Make Pad"])
+        self.assertEqual(doc.getBookedTransactionID(), 0)
+        self.assertEqual(self.asm.Document.getBookedTransactionID(), 0)
 
     def test_feature_is_one_undo_step(self):
         before = self.names()

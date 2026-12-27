@@ -483,6 +483,9 @@ def copy_to_sketch(sketch, asm, target, target_path, source, source_path, elemen
             for name in ("Sketcher::ExternalGeometryExtension", "Sketcher::SketchGeometryExtension"):
                 if copy.hasExtensionOfType(name):
                     copy.deleteExtensionOfType(name)
+        # Nothing marks a copy as a copy, so a second click looks for the same shape.
+        copies = [copy for copy in copies
+                  if not any(copy.isSame(old, 1e-6, 1e-6) for old in sketch.Geometry)]
         sketch.addGeometry(copies, construction)
 
 

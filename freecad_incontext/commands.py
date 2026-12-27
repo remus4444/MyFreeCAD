@@ -139,7 +139,8 @@ class Convert(Command):
         except core.InContextError as error:
             say(str(error))
             return
-        say(f"Link to {core.name_of(found[1])}, {found[2]}" if found else Convert.hint)
+        verb = "Link to" if settings.linking() else "Copy from"
+        say(f"{verb} {core.name_of(found[1])}, {found[2]}" if found else Convert.hint)
 
     @staticmethod
     def stopped():
