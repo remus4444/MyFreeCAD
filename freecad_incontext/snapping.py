@@ -75,6 +75,7 @@ class Helper(dimension.Helper):
     def __init__(self, asm, path, sketch, tool):
         super().__init__(asm, path, sketch)
         self.tool = tool
+        self.before = len(sketch.Constraints)
         self.can_snap = False  # to what is hovered
         self.at_center = False  # of the hovered edge
         self.busy = False  # a click is being linked, or handed on
@@ -119,15 +120,12 @@ class Helper(dimension.Helper):
             self.tidy()
 
     def tidy(self):
-        """FreeCAD suggests making an ellipse tangent to a circle, and then says
-        it cannot do that. Take such a constraint to one of the guides back."""
+        """FreeCAD suggests making an ellipse tangent to a circle, for example, and
+        then says it cannot do that. Take such constraints back."""
         bad = self.sketch.MalformedConstraints  # counted from 1
         if not bad or self.sketch.Document.getBookedTransactionID():
             return
-        guides = {n for g in self.guides if core.exists(g[0])
-                  for n in core.external_numbers(self.sketch, *g)}
-        bad = [n - 1 for n in bad if guides & {
-            self.sketch.Constraints[n - 1].First, self.sketch.Constraints[n - 1].Second}]
+        bad = [n - 1 for n in bad if n > self.before]
         if bad:
             with core.transaction("Remove malformed constraint", self.sketch.Document):
                 self.sketch.delConstraints(bad)

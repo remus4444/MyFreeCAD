@@ -1033,6 +1033,17 @@ class OneFile(GuiBase):
         self.assertEqual(self.seat.MalformedConstraints, [])
         self.assertEqual(self.snaps(), [("PointOnObject", 0, 3, 0)])
 
+    def test_malformed_constraint_to_own_geometry(self):
+        """The same without another part. One that was there before stays."""
+        self.seat.addGeometry(Part.Circle(Vector(14, -15, 0), Vector(0, 0, 1), 5))
+        self.box.Document.recompute()
+        self.in_sketch()
+        self.draw("Sketcher_CreateEllipseByCenter", self.on_box(-12, -11.3),
+                  self.on_box(19, -15), self.on_box(-14, -21))
+        self.finish_drawing()
+        self.assertGreater(len(self.seat.Geometry), 1)
+        self.assertEqual(self.seat.MalformedConstraints, [])
+
     def test_polyline_after_a_cancelled_line(self):
         """The polyline tool has its undo step open while the line tool ends."""
         self.in_sketch()
