@@ -31,7 +31,8 @@ The **In-Context** toolbar shows up in Part Design, Sketcher and Assembly.
 
 While you edit a part in context:
 
-- FreeCAD's drawing tools **snap to other parts**, also to the centres of round edges, and add the constraint by themselves.
+- FreeCAD's drawing tools **snap to other parts**: edges, corners, middles and circle centres. They add the constraint by themselves.
+- **Constraints take other parts too.** Click your line and an edge of another part, then press Tangent, Coincident or another constraint. Nothing has to be converted first.
 - Sketch lines are **blue until they are defined, then black**. The little arrow at Edit in Context switches that off.
 - Pads and pockets can go **up to a face of another part**.
 - A label in the 3D view says what you are editing and has a button to leave.
@@ -69,7 +70,7 @@ You can link to a sketch in the assembly too. Press **Layout Sketch** and draw t
 - FreeCAD 26.3 crashes if an assembly was opened for editing more than once, its file is closed and the workbench changes. This addon prevents that. In that one case, other addons may not notice workbench changes until you restart FreeCAD.
 - If a part made with New Part moves along with its face, its links to that part say *Moved* until you press Update Position.
 - When a part is in its own file, *Undo* in FreeCAD's Edit menu only looks at the assembly. The undo keys and the undo button work on the part.
-- Smart Dimension and the drawing tools cannot use an edge that is hidden behind another part. Hide that part first.
+- Smart Dimension, constraints and the drawing tools cannot use an edge that is hidden behind another part. Hide that part first.
 
 ## Tests
 

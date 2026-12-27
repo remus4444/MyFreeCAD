@@ -4,7 +4,7 @@ Edit a part while you see the rest of the assembly, and link its sketches to the
 
 > **The one rule.** If a part you linked to changes *size*, your part follows. If it only *moves*, your part stays as it is until you press **Update Position**.
 
-**Contents:** [The toolbar](#the-toolbar) · [First part](#your-first-in-context-part) · [While you edit](#while-you-edit-a-part) · [Drawing on other parts](#drawing-on-other-parts) · [Dimensions to other parts](#dimensions-to-other-parts) · [Up to another part](#pads-and-pockets-up-to-another-part) · [A new part in the assembly](#a-new-part-in-the-assembly) · [Changing a size](#changing-a-size) · [Moving the assembly](#moving-the-assembly) · [One sketch that drives everything](#one-sketch-that-drives-everything) · [Working without links](#working-without-links) · [References panel](#the-references-panel) · [Circular references](#circular-references) · [When something goes wrong](#when-something-goes-wrong)
+**Contents:** [The toolbar](#the-toolbar) · [First part](#your-first-in-context-part) · [While you edit](#while-you-edit-a-part) · [Drawing on other parts](#drawing-on-other-parts) · [Constraints to other parts](#constraints-to-other-parts) · [Dimensions to other parts](#dimensions-to-other-parts) · [Up to another part](#pads-and-pockets-up-to-another-part) · [A new part in the assembly](#a-new-part-in-the-assembly) · [Changing a size](#changing-a-size) · [Moving the assembly](#moving-the-assembly) · [One sketch that drives everything](#one-sketch-that-drives-everything) · [Working without links](#working-without-links) · [References panel](#the-references-panel) · [Circular references](#circular-references) · [When something goes wrong](#when-something-goes-wrong)
 
 To install, see the [README](../README.md#install).
 
@@ -82,20 +82,45 @@ Press **Exit Context** (1), or **Exit Part** in the corner of the 3D view. The f
 FreeCAD's drawing tools snap to the parts around you while you edit in context. There is nothing to switch on.
 
 1. Open a sketch in context and pick a drawing tool, such as **Line**.
-2. Point at an edge or corner of another part. It lights up, and the bottom left corner says *Snap to Bearing, Edge3*.
-3. Click. The point lands on the edge and gets its constraint by itself.
+2. Point at an edge, corner or circle centre of another part. A small orange label says where you would land: **On edge**, **Corner**, **Middle** or **Center**. The bottom left corner names the part.
+3. Click. The point lands there and gets its constraint by itself.
 
 ![A line that is about to start on the bearing's outer edge](images/snap.png)
 
-**Centres:** rest the mouse on a round edge for a moment. A small orange cross marks its centre, and you can snap to that too. That is the quickest way to draw a hole concentric with a bearing.
+**Centres:** move towards the middle of a round edge. An orange cross marks the centre as you get close. Click on it to start there. That is the quickest way to draw a hole concentric with a bearing.
 
-![The centre of the bearing is marked with a cross](images/snap-center.png)
+![The Circle tool is on the centre of the bearing](images/snap-center.png)
+
+If several round edges share a centre, you get the one in front. To choose another, point at that edge first.
 
 Good to know:
 
 - The dashed purple guide holds the link, just like with Smart Dimension. If you cancel the tool, it goes away by itself.
 - Snapping follows the **Auto constraints** setting in the sketch panel. Switch that off to draw freely.
 - Undo takes one step more than usual: the last one removes the link.
+
+## Constraints to other parts
+
+You can constrain a sketch to another part afterwards too, without converting anything. This makes a line tangent to the bearing.
+
+1. Click your line (1).
+2. Click the outer edge of the bearing (2). It is now selected as well.
+3. Press the constraint, here **Tangent** (3).
+
+![A line and the bearing's edge are selected, and Tangent is marked in the toolbar](images/constrain.png)
+
+The line moves until it touches the bearing, and stays that way when the bearing changes size.
+
+![The line is now tangent to the bearing](images/constrain-done.png)
+
+You can also press the constraint first and then click the two things. This works for coincident, horizontal and vertical, parallel, perpendicular, tangent, equal and symmetric.
+
+Good to know:
+
+- Edges, corners and circle centres of any part can be clicked, also those of the part you are editing.
+- To put a circle on the same axis as a hole, click both centres and press **Coincident**.
+- If you select an edge and do nothing with it, its dashed guide goes away when you click somewhere else.
+- To undo, press ⌘Z twice (Ctrl+Z): once for the constraint, once for the link.
 
 ## Dimensions to other parts
 
@@ -119,7 +144,7 @@ The dashed purple line is only a guide. FreeCAD needs it to hold the dimension, 
 
 Good to know:
 
-- You can click the two things in either order. Edges, circles and corner points all work, also those of the part you are editing.
+- You can click the two things in either order, or select them before you press Smart Dimension. Edges, circles, centres and corners all work, also those of the part you are editing.
 - The one rule applies here too: a new bearing size moves the hole, a moved bearing waits for **Update Position**.
 - An edge that points straight at you counts as a point.
 - To undo, press ⌘Z twice (Ctrl+Z): once for the dimension, once for the link.
@@ -226,7 +251,7 @@ While it is on:
 
 - **Convert Entities** copies the geometry. It will not follow the other part.
 - Drawing tools still snap to other parts, but add no constraint to them.
-- **Smart Dimension** and **Up to face** refuse other parts and say why.
+- **Smart Dimension**, constraints and **Up to face** refuse other parts and say why.
 
 Links you made before keep working.
 
@@ -266,7 +291,9 @@ Reference both from a third thing instead, such as a driving sketch.
 | You see | Do this |
 |---|---|
 | Convert Entities or Smart Dimension is greyed out | Open a sketch first |
-| Smart Dimension ignores an edge | Something may be in front of it. Hide that part in the tree, or turn the view |
+| Smart Dimension or a constraint ignores an edge | Something may be in front of it. Hide that part in the tree, or turn the view |
+| A click on another part selects nothing | The bottom left corner says why, for example that the link would go in a circle. A layout sketch cannot use other parts at all, because they follow it |
+| The **Distance** constraint does nothing with a point and a circle | FreeCAD does not offer that pair there. Use Smart Dimension |
 | "Open this sketch from the assembly" | You opened the part on its own. Select it in the assembly and press Edit in Context |
 | "Save … first" | Save every part once before linking parts in different files |
 | "… is not the finished shape of …" | You clicked an earlier step of that part. Show its last feature and click that |

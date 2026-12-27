@@ -65,8 +65,8 @@ class Helper(dimension.Helper):
         if self.down:
             return self._while_down(kind, event)
         if not self.idle():
-            if self.hovered:
-                self.hovered = None
+            self.hovered = None
+            if self.marks.target or self.marks.crosses:
                 self.marks.update(None, None)
             return False
         if kind == QtCore.QEvent.MouseButtonDblClick:

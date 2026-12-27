@@ -1077,18 +1077,29 @@ class OneFile(GuiBase):
         self.assertEqual([w for w in surface.children() if type(w) is marks.Mark], [])
         self.assertLess(self.seat.Geometry[0].Center.distanceToPoint(Vector(5, 3, 0)), 1e-5)
 
+    def test_the_round_edge_touched_last_gives_the_center(self):
+        self.in_sketch()
+        self.draw("Sketcher_CreateCircle")
+        for radius in (10, 16, 10):
+            self.hover(self.on_screen(self.on_ring(radius=radius)))
+            edge = Gui.getMainWindow().statusBar().currentMessage()[len("Snap to "):]
+            self.hover(self.on_screen(self.on_ring(radius=0)))
+            self.assertEqual(
+                Gui.getMainWindow().statusBar().currentMessage(), "Snap to the center of " + edge)
+        self.finish_drawing()
+
     def test_circle_snaps_to_corners_and_middles(self):
         self.rail()
         self.in_sketch()
-        for spot, word, kind in (((-10, -19, 20), "Corner", "Coincident"),
-                                 ((-15, -9, 20), "Middle", "Symmetric"),
-                                 ((-10, -16.5, 20), "On edge", "PointOnObject")):
+        for spot, word, kind, rim in (((-10, -19, 20), "Corner", "Coincident", (-6, -21)),
+                                      ((-15, -9, 20), "Middle", "Symmetric", (-16, -5)),
+                                      ((-10, -12, 20), "On edge", "PointOnObject", (-7, -11))):
             self.draw("Sketcher_CreateCircle")
             self.hover(self.on_screen(self.on_box(*spot)))
             self.assertEqual(snapping.active.marks.target[1].text, word)
             before = len(self.seat.Constraints)
             self.click(self.on_box(*spot))
-            self.click(self.on_box(20, -15))
+            self.click(self.on_box(*rim, 20))
             self.finish_drawing()
             self.assertIn(kind, [c.Type for c in self.seat.Constraints[before:]])
             self.assertLess(
@@ -1179,6 +1190,42 @@ class OneFile(GuiBase):
                 self.assertEqual(len(self.seat.ExternalGeometry), 1)
                 self.assertIsNone(snapping.active)
                 self.undo_all()
+
+    def test_a_tool_takes_over_the_label(self):
+        self.in_sketch()
+        self.click(self.on_ring())
+        self.draw("Sketcher_CreateCircle")
+        self.hover(self.on_screen(self.on_ring(radius=10)))
+        surface = self.view.graphicsView().viewport()
+        shown = [w.text for w in surface.children()
+                 if type(w) is marks.Mark and w.isVisible() and w.text]
+        self.assertEqual(shown, ["On edge"])
+        self.finish_drawing()
+
+    def test_constraints_with_straight_edges_and_corners(self):
+        self.rail()
+        line, _, center = self.with_shapes()
+        edge, corner = self.on_box(-12, -9, 20), self.on_box(-10, -19, 20)
+        for tool, spots, kind in (
+                ("Sketcher_ConstrainParallel", (line, edge), "Parallel"),
+                ("Sketcher_ConstrainCoincidentUnified", (center, corner), "Coincident"),
+                ("Sketcher_ConstrainSymmetric",
+                 (self.on_box(-20, -20), self.on_box(-5, -22), corner), "Symmetric")):
+            for tool_first in (False, True):
+                with self.subTest(tool, tool_first=tool_first):
+                    if tool_first:
+                        self.constrain(tool)
+                    for spot in spots:
+                        self.click(spot)
+                    if not tool_first:
+                        self.constrain(tool)
+                    row, = self.seat.Constraints
+                    self.assertEqual(row.Type, kind)
+                    ends = row.First, row.Second, row.Third
+                    self.assertTrue(any(-1000 < n < -2 for n in ends), ends)  # another part
+                    if tool_first:
+                        self.finish_drawing()
+                    self.undo_all()
 
     def test_select_other_part_first(self):
         line, _, _ = self.with_shapes()

@@ -72,6 +72,7 @@ class Marks:
         self.centers = None  # looked up when first needed
         self.names = {}  # centre: picked name of an edge around it
         self.camera, self.places, self.seen = None, [], {}
+        self.touched = None  # (name, centre) of the round edge the mouse was on last
         self.crosses = {}  # centre: Mark
         self.target = None  # (point, Mark)
         self.timer = QtCore.QTimer(self.surface)  # the view can turn without the mouse
@@ -98,7 +99,10 @@ class Marks:
                     continue
                 spots = [edge.valueAt(first + (last - first) * (i + 0.5) / _SAMPLES)
                          for i in range(_SAMPLES)]
-                found.setdefault(_key(circle.Center), (circle.Center, []))[1].append(spots)
+                around = found.setdefault(_key(circle.Center), (circle.Center, []))[1]
+                around.append((not edge.isClosed(), spots))
+        for _, around in found.values():
+            around.sort(key=lambda a: a[0])  # a hole before the rounded end around it
         self.centers = found
 
     def _look(self):
@@ -120,7 +124,7 @@ class Marks:
 
     def _find_name(self, key):
         area, outside = QtCore.QRectF(self.surface.rect()), True
-        for spots in self.centers[key][1]:
+        for _, spots in self.centers[key][1]:
             for spot in spots:
                 position = self.helper.on_screen(spot)
                 if not area.contains(position):
@@ -160,7 +164,13 @@ class Marks:
 
     def center_at(self, position):
         """A hit like the ones of Picker.find, or None."""
-        for name, center in self.around(position, SNAP):
+        found = self.around(position, SNAP)[:1]
+        if found and self.touched:
+            # Of round edges behind each other, the one that was pointed at.
+            place, other = map(self.helper.on_screen, (found[0][1], self.touched[1]))
+            if QtCore.QLineF(place, other).length() < 2:
+                found = [self.touched]
+        for name, center in found:
             return {"SubName": name, "Component": name.rpartition(".")[2], "point": "center",
                     "x": center.x, "y": center.y, "z": center.z}
         return None
@@ -169,6 +179,10 @@ class Marks:
 
     def update(self, position, hit):
         """Mark the centres near the mouse and what would be snapped to."""
+        if hit and not hit.get("point"):
+            circle = _circle(self.asm.getSubObject(hit["SubName"]))
+            if circle:
+                self.touched = hit["SubName"], circle.Center
         wanted = {}
         if position is not None and self.near:
             wanted = {_key(c): c for _, c in self.around(position, self.near)}
