@@ -26,6 +26,7 @@ class Panel(QtWidgets.QDockWidget):
         self.table.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         self.table.header().setStretchLastSection(False)
         self.table.itemSelectionChanged.connect(self.refresh_buttons)
+        self.table.itemDoubleClicked.connect(self.show_source)
         row = QtWidgets.QHBoxLayout()
         self.update_button = self._button("Update", "Recapture the position", self.update_refs, row)
         self.freeze_button = self._button(
@@ -66,42 +67,77 @@ class Panel(QtWidgets.QDockWidget):
     def refresh(self):
         if not self.isVisible():
             return
-        chosen = {item.data(0, QtCore.Qt.UserRole) for item in self.table.selectedItems()}
+        chosen = {self._key(item) for item in self.table.selectedItems()}
         body = self.body()
+        # Without a part to look at, list every part that depends on another.
+        bodies = [body] if body else commands.bodies_in_scope()
         self.table.blockSignals(True)
         self.table.clear()
-        self.title.setText(body.Label if body else "No active part")
-        for ref in core.references(body) if body else []:
-            state = core.state(ref)
-            color = _COLORS.get(state)
-            lost = core.lost_geometry(ref)
-            tip = ref.SourcePath.rstrip(".").replace(".", " / ")
-            if lost:
-                state, color = "Edge lost", _COLORS[core.MISSING]
-                tip = lost_message(ref, lost)
-            source = core.source_of(ref)
-            item = QtWidgets.QTreeWidgetItem([core.name_of(source) if source else ref.SourceLabel, state])
-            item.setData(0, QtCore.Qt.UserRole, (ref.Document.Name, ref.Name))
-            for column in (0, 1):
-                item.setToolTip(column, tip)
-            if color:
-                item.setForeground(1, QtGui.QBrush(QtGui.QColor(color)))
-            self.table.addTopLevelItem(item)
-            item.setSelected(item.data(0, QtCore.Qt.UserRole) in chosen)
+        self.table.setRootIsDecorated(not body)
+        self.title.setText(body.Label if body else "All parts" if bodies else "No links to other parts")
+        for part in bodies:
+            parent = self.table.invisibleRootItem()
+            if not body:
+                parent = QtWidgets.QTreeWidgetItem(parent, [part.Label, ""])
+                parent.setExpanded(True)
+            for ref in core.references(part):
+                item = self._row(ref)
+                parent.addChild(item)
+                item.setSelected(self._key(item) in chosen)
         self.table.blockSignals(False)
         self.refresh_buttons()
 
+    @staticmethod
+    def _row(ref):
+        state = core.state(ref)
+        color = _COLORS.get(state)
+        lost = core.lost_geometry(ref)
+        tip = ref.SourcePath.rstrip(".").replace(".", " / ") + "\nDouble-click to select it"
+        if lost:
+            state, color = "Edge lost", _COLORS[core.MISSING]
+            tip = lost_message(ref, lost)
+        source = core.source_of(ref)
+        item = QtWidgets.QTreeWidgetItem([core.name_of(source) if source else ref.SourceLabel, state])
+        item.setData(0, QtCore.Qt.UserRole, (ref.Document.Name, ref.Name))
+        for column in (0, 1):
+            item.setToolTip(column, tip)
+        if color:
+            item.setForeground(1, QtGui.QBrush(QtGui.QColor(color)))
+        return item
+
+    @staticmethod
+    def _key(item):
+        return item.data(0, QtCore.Qt.UserRole)
+
+    def _all_rows(self):
+        root = self.table.invisibleRootItem()
+        rows = [root.child(i) for i in range(root.childCount())]
+        return [r for row in rows for r in [row, *(row.child(i) for i in range(row.childCount()))]]
+
     def refs(self, only_selected=False):
         items = self.table.selectedItems()
+        # A part's own row stands for all of its references.
+        items = [r for item in items
+                 for r in [item, *(item.child(i) for i in range(item.childCount()))]]
         if not items and not only_selected:
-            items = [self.table.topLevelItem(i) for i in range(self.table.topLevelItemCount())]
+            items = self._all_rows()
         found = []
-        for item in items:
-            doc, name = item.data(0, QtCore.Qt.UserRole)
+        for doc, name in dict.fromkeys(filter(None, map(self._key, items))):
             ref = App.listDocuments()[doc].getObject(name) if doc in App.listDocuments() else None
             if ref:
                 found.append(ref)
         return found
+
+    def show_source(self, item, _=0):
+        """Select the part a reference points at, in the tree and the 3D view."""
+        key = self._key(item)
+        if not key or session.edited_sketch():
+            return
+        ref = App.getDocument(key[0]).getObject(key[1])
+        asm = core.find_assembly(ref)
+        if asm and asm.getSubObject(ref.SourcePath, retType=1):
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(asm.Document.Name, asm.Name, ref.SourcePath)
 
     def refresh_buttons(self):
         chosen = self.refs(only_selected=True)

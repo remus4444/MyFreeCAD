@@ -11,7 +11,7 @@ constraint are all FreeCAD's.
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import core, dimension, session
+from . import core, dimension, session, settings
 
 _SHAPES = ("Sketcher_Create", "Sketcher_CompCreate", "Sketcher_CompLine", "Sketcher_CompSlot")
 _NOT_SHAPES = ("Sketcher_CreateFillet", "Sketcher_CreateChamfer", "Sketcher_CompCreateFillets")
@@ -95,8 +95,9 @@ class Helper(dimension.Helper):
     def _describe(self, subname):
         try:
             path, source, element = self._source(subname)
-            if path:
-                core.check_loop(core.body_of(self.sketch), source)
+            if path and not settings.linking():
+                return True, f"Snap to {core.name_of(source)}, {element}, without a link"
+            self._check(path, source)
         except core.InContextError as error:
             return False, "No snapping here: " + str(error).replace("\n", " ")
         return True, f"Snap to {core.name_of(source)}, {element}"
@@ -119,7 +120,7 @@ class Helper(dimension.Helper):
             if not self.running:
                 return
             try:
-                position = self._on_guide(hit, *self.link(hit["SubName"]))
+                position = self._snapped(hit)
             except core.InContextError as error:
                 dimension.say(str(error))  # the click still counts, without snapping
             self.busy = "replay"
@@ -131,17 +132,18 @@ class Helper(dimension.Helper):
         finally:
             self.busy, self.hovered = False, None
 
-    def _on_guide(self, hit, source, element):
-        """Where the guide is on the screen. In a tilted view that is not where
-        the edge is, because the guide lies in the sketch."""
+    def _snapped(self, hit):
+        """Link to what was hit. Returns where that is on the screen. In a tilted view
+        that is not where the edge is, because the guide lies in the sketch."""
         to_view = Gui.getDocument(self.asm.Document.Name).EditingTransform
         point = to_view.inverse().multVec(core.App.Vector(hit["x"], hit["y"], hit["z"]))
         point.z = 0
-        geometry = core.external_geometry(self.sketch, source, element)
-        if geometry.TypeId == "Part::GeomPoint":
-            point = core.App.Vector(geometry.X, geometry.Y, 0)
-        else:
-            point = geometry.value(geometry.parameter(point))
+        if settings.linking() or not self._source(hit["SubName"])[0]:
+            geometry = core.external_geometry(self.sketch, *self.link(hit["SubName"]))
+            if geometry.TypeId == "Part::GeomPoint":
+                point = core.App.Vector(geometry.X, geometry.Y, 0)
+            else:
+                point = geometry.value(geometry.parameter(point))
         x, y = self.view.getPointOnViewport(to_view.multVec(point))
         ratio = self.surface.devicePixelRatioF()
         return QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
