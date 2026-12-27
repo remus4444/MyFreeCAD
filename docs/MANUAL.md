@@ -93,11 +93,17 @@ FreeCAD's drawing tools snap to the parts around you while you edit in context. 
 
 If several round edges share a centre, you get the one in front. To choose another, point at that edge first.
 
+**In line with an edge:** start a line on a straight edge, or where that edge would go on, and draw it within 2° of the edge's direction. The label says **Collinear**, and the line lies exactly along the edge. Click to keep it that way.
+
+![A line drawn past the end of the sleeve's edge, in line with it](images/collinear.png)
+
+This works for **Line** and **Polyline**, at any angle and on both sides of the edge. If the line should not be in line, move the mouse further away.
+
 Good to know:
 
 - The dashed purple guide holds the link, just like with Smart Dimension. If you cancel the tool, it goes away by itself.
 - Snapping follows the **Auto constraints** setting in the sketch panel. Switch that off to draw freely.
-- Undo takes one step more than usual: the last one removes the link.
+- Undo takes one step more than usual, and two for a line that is in line with an edge. The last step removes the link.
 
 ## Constraints to other parts
 
@@ -114,6 +120,12 @@ The line moves until it touches the bearing, and stays that way when the bearing
 ![The line is now tangent to the bearing](images/constrain-done.png)
 
 You can also press the constraint first and then click the two things. This works for coincident, horizontal and vertical, parallel, perpendicular, tangent, equal and symmetric.
+
+**Midpoints:** click a point, then an edge near its middle. The label says **Middle**. Press **Coincident**, and the point goes to the middle of that edge. An orange cross shows where the middle is while a tool is on.
+
+![A circle is selected and the mouse is at the middle of the housing's edge](images/middle.png)
+
+This also works for the middle of your sketch's own straight lines, so you can centre a line on a hole. FreeCAD lists it as a *symmetric* constraint. If you want the point on the edge but not at its middle, click the edge further from the middle.
 
 Good to know:
 

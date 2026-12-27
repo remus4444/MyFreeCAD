@@ -25,6 +25,7 @@ class Helper(dimension.Helper):
         self.hint = ""
         self.down = None  # (hit, position, modifiers) of the button that is down
         self.chosen = _Chosen(self.own_path)
+        self.middles = snapping.Middles(self)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.clean_up)
 
@@ -48,8 +49,14 @@ class Helper(dimension.Helper):
         hint = Gui.getMainWindow().findChild(QtWidgets.QLabel, "hintLabel")
         return not (hint and hint.text())
 
+    def _aim(self, position):
+        return self.own_middle(position) if self._in_sketch() else self._find(position)
+
     def _find(self, position):
-        return self.look(position)
+        return self.with_middle(self.look(position), position)
+
+    def clicked(self, hit):
+        self.middles.note(hit)
 
     def after_undo(self):
         """Nothing to end here. Lost lines are deselected by crashguard.py."""
@@ -77,7 +84,10 @@ class Helper(dimension.Helper):
         return super().eventFilter(watched, event)
 
     def _press(self, event):
-        hit = None if self._in_sketch() else self._find(event.position())
+        if self._in_sketch():
+            self.middles.note_own(event.position())
+            return False
+        hit = self._find(event.position())
         if not hit:
             return False
         allowed, text = self._describe(hit)
@@ -159,6 +169,14 @@ def just_selected():
     if not chosen or not chosen.cleared.isValid() or chosen.cleared.elapsed() > 300:
         return set()
     return {name for name in chosen.before if not name.startswith("Constraint")}
+
+
+def settle():
+    """The Coincident command was used, maybe on what was selected."""
+    if active:
+        active.middles.numbers &= {core.edge_number(name) for name in just_selected()}
+        active.middles.settle()
+        active.middles.numbers.clear()
 
 
 def _others_run():

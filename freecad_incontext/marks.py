@@ -9,7 +9,10 @@ import Part
 from FreeCAD import Vector
 from PySide import QtCore, QtGui, QtWidgets
 
+from . import core
+
 SNAP = 8  # screen points; a centre is harder to hit than an edge
+MIDDLE = 10  # along an edge, so it can be more
 NEAR = 60  # from here on, centres are marked
 _SHOWN = 3  # centres marked at once
 _SAMPLES = 12  # spots on an edge that are tried
@@ -86,11 +89,7 @@ class Marks:
         transform = self.helper.editing_transform()
         normal = transform.multVec(_Z) - transform.multVec(_O)
         for item in self.asm.Group:
-            try:
-                edges = Part.getShape(self.asm, item.Name + ".", needSubElement=False).Edges
-            except (Part.OCCError, RuntimeError, ValueError, TypeError):
-                continue  # joints have no shape
-            for edge in edges:
+            for edge in core.shown_edges(self.asm, item):
                 circle = _circle(edge)
                 first, last = edge.ParameterRange if circle else (0, 0)
                 # A small rounding has its centre inside the part, where nobody looks
@@ -99,7 +98,7 @@ class Marks:
                     continue
                 spots = [edge.valueAt(first + (last - first) * (i + 0.5) / _SAMPLES)
                          for i in range(_SAMPLES)]
-                around = found.setdefault(_key(circle.Center), (circle.Center, []))[1]
+                around = found.setdefault(core.rounded(circle.Center), (circle.Center, []))[1]
                 around.append((not edge.isClosed(), spots))
         for _, around in found.values():
             around.sort(key=lambda a: a[0])  # a hole before the rounded end around it
@@ -133,7 +132,7 @@ class Marks:
                 hit = self.helper.find(position)
                 if hit and hit["Component"].startswith("Edge"):
                     circle = _circle(self.asm.getSubObject(hit["SubName"]))
-                    if circle and _key(circle.Center) == key:
+                    if circle and core.rounded(circle.Center) == key:
                         self.names[key] = hit["SubName"]
                         return hit["SubName"]
         # Zoomed in so far that the whole edge is outside the view.
@@ -185,7 +184,11 @@ class Marks:
                 self.touched = hit["SubName"], circle.Center
         wanted = {}
         if position is not None and self.near:
-            wanted = {_key(c): c for _, c in self.around(position, self.near)}
+            wanted = {core.rounded(c): c for _, c in self.around(position, self.near)}
+            if hit and self.near > SNAP and hit.get("point") != "middle":
+                middle = middle_of(self.asm.getSubObject(hit["SubName"]))
+                if middle:
+                    wanted[core.rounded(middle)] = middle
         for key in [k for k in self.crosses if k not in wanted]:
             _drop(self.crosses.pop(key)[1])
         for key, center in wanted.items():
@@ -213,7 +216,7 @@ class Marks:
         self.timer.deleteLater()
 
 
-_WORDS = {"center": "Center", "middle": "Middle", "corner": "Corner"}
+_WORDS = {"center": "Center", "middle": "Middle", "corner": "Corner", "line": "Collinear"}
 _O, _Z = Vector(0, 0, 0), Vector(0, 0, 1)
 
 
@@ -225,10 +228,6 @@ def _drop(mark):
 def _circle(edge):
     curve = getattr(edge, "Curve", None)
     return curve if isinstance(curve, Part.Circle) else None
-
-
-def _key(point):
-    return round(point.x, 3), round(point.y, 3), round(point.z, 3)
 
 
 def middle_of(edge):

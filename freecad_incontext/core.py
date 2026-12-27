@@ -13,6 +13,8 @@ import contextlib
 import os
 
 import FreeCAD as App
+import Part
+import Sketcher
 
 GROUP = "InContext"
 LAYOUT_MARK = "InContextLayout"
@@ -162,6 +164,19 @@ def capture(asm, target_path, source_path):
         raise InContextError("That part is no longer in the assembly.")
     placement = target.inverse().multiply(source)
     return App.Placement(placement.Base, squared(placement.Rotation))
+
+
+def shown_edges(asm, item):
+    """The edges of something in an assembly, in the assembly's coordinates."""
+    try:
+        return Part.getShape(asm, item.Name + ".", needSubElement=False).Edges
+    except (Part.OCCError, RuntimeError, ValueError, TypeError):
+        return []  # joints have no shape
+
+
+def rounded(point):
+    """For comparing points."""
+    return round(point.x, 3), round(point.y, 3), round(point.z, 3)
 
 
 def squared(rotation):
@@ -689,6 +704,49 @@ def external_center(sketch, obj, element):
             break  # past the last one
         index += 1
     return None
+
+
+def edge_number(name):
+    """The number constraints use for what the sketch calls Edge1 or ExternalEdge1."""
+    kind = name.rstrip("0123456789")
+    if name == kind or kind not in ("Edge", "ExternalEdge"):
+        return None
+    number = int(name[len(kind):])
+    return number - 1 if kind == "Edge" else -2 - number
+
+
+def sketch_line(sketch, number):
+    """The straight line with this number, a guide included, or None."""
+    if number is None or number in (-1, -2):  # the axes
+        return None
+    try:
+        line = sketch.Geometry[number] if number >= 0 else sketch.ExternalGeo[-1 - number]
+    except IndexError:
+        return None
+    return line if isinstance(line, Part.LineSegment) else None
+
+
+def on_edge_to_middle(sketch, middles):
+    """Turn the last constraint, a point on a line, into the point on its middle.
+
+    Only for lines in middles. True if it did. FreeCAD has no constraint of that
+    name: the ends of the line are symmetric to the point.
+    """
+    doc = sketch.Document
+    last = sketch.Constraints[-1] if sketch.Constraints else None
+    if last is None or last.Type != "PointOnObject" or last.Second not in middles \
+            or not doc.UndoNames or not doc.UndoNames[0].startswith("Add point on object"):
+        return False
+    point, line = (last.First, last.FirstPos), last.Second
+    doc.undo()  # or it would take two steps to undo
+    with transaction("Add midpoint constraint", doc):
+        index = sketch.addConstraint(Sketcher.Constraint("Symmetric", line, 1, line, 2, *point))
+        if sketch.solve() != 0 or sketch.RedundantConstraints:
+            sketch.delConstraint(index)
+            sketch.addConstraint(Sketcher.Constraint("PointOnObject", *point, line))
+            sketch.solve()
+        doc.recompute()
+    return True
 
 
 def looks_like_a_point(sketch, obj, element):

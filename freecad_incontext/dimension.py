@@ -42,6 +42,7 @@ class Helper(picker.Picker):
         self.guides = []  # (object, element) added here
         self.links = []  # references made here
         self.steps = 0  # undo steps for them
+        self.linked = None  # the last (object, element)
         self.hint = HINT  # said when nothing is under the mouse
         self.allowed = False  # to take what is hovered
         self.handled = False  # the button that is down was dealt with here
@@ -192,12 +193,65 @@ class Helper(picker.Picker):
             return hit  # on the edge of a circle that is tiny on the screen
         return center or hit
 
+    def with_middle(self, hit, position):
+        """The same hit, or the middle of that edge if the mouse is close to it."""
+        if not hit or hit.get("point"):
+            return hit
+        edge = self.asm.getSubObject(hit["SubName"])
+        middle = marks.middle_of(edge)
+        if middle is None:
+            return hit
+        there = dict(hit, x=middle.x, y=middle.y, z=middle.z, point="middle")
+        ends = [self.on_screen(v.Point) for v in edge.Vertexes]
+        reach = min(marks.MIDDLE, QtCore.QLineF(ends[0], ends[-1]).length() / 6)
+        return there if self._off(there, position) <= reach else hit
+
+    def on_sketch(self, position):
+        """A place in the 3D view as a point in the sketch, or None if seen from the side."""
+        ratio = self.surface.devicePixelRatioF()
+        pixel = (round(position.x() * ratio),
+                 round(self.view.getSize()[1] - 1 - position.y() * ratio))
+        to_sketch = self.editing_transform().inverse()
+        near, far = (to_sketch.multVec(p) for p in self.view.projectPointToLine(pixel))
+        if abs(near.z - far.z) < 1e-9:
+            return None
+        point = near + (far - near) * (near.z / (near.z - far.z))
+        return core.App.Vector(point.x, point.y, 0)
+
+    def allows(self, subname):
+        """(whether this can be linked to, why not)"""
+        try:
+            path, source, _ = self._source(subname)
+            self._check(path, source)
+        except core.InContextError as error:
+            return False, str(error)
+        return True, ""
+
     def _off(self, hit, position):
-        return QtCore.QLineF(self.on_screen(_spot(hit)), position).length()
+        return QtCore.QLineF(self.on_screen(spot(hit)), position).length()
 
     def _find(self, position):
         # With two picks, the next click is for placing the label.
         return self.look(position) if len(self.picked) < 2 else None
+
+    def _aim(self, position):
+        """What is hovered, if it is not a matter of the sketch alone."""
+        return None if self._in_sketch() else self._find(position)
+
+    def own_middle(self, position):
+        """A hit for the middle of the sketch's own line under the mouse, or None."""
+        number = core.edge_number(self._in_sketch())
+        line = core.sketch_line(self.sketch, number)
+        if line is None:
+            return None
+        to_view = self.editing_transform()
+        start, end = (to_view.multVec(p) for p in (line.StartPoint, line.EndPoint))
+        middle = (start + end) * 0.5
+        hit = {"SubName": self.own_path + self._in_sketch(), "Component": "Edge", "own": number,
+               "point": "middle", "x": middle.x, "y": middle.y, "z": middle.z}
+        reach = min(marks.MIDDLE,
+                    QtCore.QLineF(self.on_screen(start), self.on_screen(end)).length() / 6)
+        return hit if self._off(hit, position) <= reach else None
 
     def on_screen(self, point):
         x, y = self.view.getPointOnViewport(point)
@@ -212,7 +266,7 @@ class Helper(picker.Picker):
         self.check()
         if not self.running or self.busy:
             return
-        hit = None if self._in_sketch() else self._find(position)
+        hit = self._aim(position)
         now = (hit["SubName"], hit.get("point")) if hit else None
         if now != self.hovered:
             if self.hovered and not self._in_sketch():
@@ -222,7 +276,7 @@ class Helper(picker.Picker):
             say(text)
         shown = hit if hit and self.allowed else None
         self.marks.update(position, shown)
-        if shown:
+        if shown and hit.get("own") is None:  # the sketch lights up its own lines
             # The last number says it comes from the tree. The tool would refuse
             # another part's edge under the mouse.
             Gui.Selection.setPreselection(
@@ -230,13 +284,17 @@ class Helper(picker.Picker):
 
     def _describe(self, hit):
         """(whether a click would take it, what to say)"""
+        if hit.get("own") is not None:
+            return True, f"{self.verb} the middle of this line"
         try:
             path, source, element = self._source(hit["SubName"])
             self._check(path, source)
         except core.InContextError as error:
             return False, str(error)
-        spot = SPOTS.get(hit.get("point"), "")
-        return True, f"{self.verb} {spot}{core.name_of(source)}, {element}"
+        if hit.get("point") == "line":
+            return True, f"Collinear with {core.name_of(source)}, {element}"
+        where = SPOTS.get(hit.get("point"), "")
+        return True, f"{self.verb} {where}{core.name_of(source)}, {element}"
 
     def _press(self, event):
         self.check()
@@ -268,6 +326,10 @@ class Helper(picker.Picker):
             self.replay(position, modifiers)
         finally:
             self.busy, self.hovered = False, None
+        self.clicked(hit)
+
+    def clicked(self, hit):
+        """After a click was handed on."""
 
     def replay(self, position, modifiers):
         self.busy = "replay"
@@ -281,7 +343,7 @@ class Helper(picker.Picker):
         """Link to what was hit. Returns where that is on the screen. In a tilted view
         that is not where the edge is, because the guide lies in the sketch."""
         to_view = self.editing_transform()
-        point = to_view.inverse().multVec(_spot(hit))
+        point = to_view.inverse().multVec(spot(hit))
         point.z = 0
         if settings.linking() or not self._source(hit["SubName"])[0]:
             geometry = core.external_geometry(self.sketch, *self.link(hit["SubName"]))
@@ -356,6 +418,7 @@ class Helper(picker.Picker):
                 self.guides.append((source, element))
                 doc.recompute()
         self.steps += not booked and doc.UndoCount > count
+        self.linked = source, element
         return source, element
 
     def pick(self, hit):
@@ -391,14 +454,14 @@ class Helper(picker.Picker):
         try:
             Gui.Selection.setPreselection(
                 self.asm, self.own_path + name, hit["x"], hit["y"], hit["z"])
-            position = self.on_screen(_spot(hit))
+            position = self.on_screen(spot(hit))
             for kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease):
                 self.send(kind, position, QtCore.Qt.NoModifier)
         finally:
             self.busy = False
 
 
-def _spot(hit):
+def spot(hit):
     return core.App.Vector(hit["x"], hit["y"], hit["z"])
 
 

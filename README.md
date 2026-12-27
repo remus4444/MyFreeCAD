@@ -32,7 +32,8 @@ The **In-Context** toolbar shows up in Part Design, Sketcher and Assembly.
 While you edit a part in context:
 
 - FreeCAD's drawing tools **snap to other parts**: edges, corners, middles and circle centres. They add the constraint by themselves.
-- **Constraints take other parts too.** Click your line and an edge of another part, then press Tangent, Coincident or another constraint. Nothing has to be converted first.
+- Lines drawn within 2° of a straight edge **get in line with it**.
+- **Constraints take other parts too.** Click your line and an edge of another part, then press Tangent, Coincident or another constraint. Nothing has to be converted first. Coincident also takes the middle of a straight edge.
 - Sketch lines are **blue until they are defined, then black**. The little arrow at Edit in Context switches that off.
 - Pads and pockets can go **up to a face of another part**.
 - A label in the 3D view says what you are editing and has a button to leave.

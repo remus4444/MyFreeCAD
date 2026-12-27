@@ -1122,6 +1122,96 @@ class OneFile(GuiBase):
         self.assertEqual(snapping.active.marks.crosses, {})
         self.finish_drawing()
 
+    # --- lines in line with an edge
+
+    def line(self, *spots, tool="Sketcher_CreateLine"):
+        """Draw over the rail's plane. Returns the constraints this makes."""
+        before = len(self.seat.Constraints)
+        self.draw(tool, *(self.on_box(x, y, 20) for x, y in spots))
+        self.finish_drawing()
+        self.assertEqual(self.seat.RedundantConstraints, [])
+        self.assertEqual(self.seat.PartiallyRedundantConstraints, [])
+        return [c.Type for c in self.seat.Constraints[before:]]
+
+    def check_in_line(self, y=-9):
+        line = self.seat.Geometry[-1]
+        self.assertAlmostEqual(line.StartPoint.y, y, 5)
+        self.assertAlmostEqual(line.EndPoint.y, y, 5)
+
+    def test_line_gets_in_line_with_an_edge(self):
+        self.rail()  # its upper edge goes from (-20, -9) to (-10, -9)
+        self.in_sketch()
+        for spots, wanted in (
+                (((-17, -9), (10, -9.6)), ["Tangent"]),  # from the edge and past its end
+                (((1, -9.1), (18, -9.4)), ["Tangent"]),  # where the edge would go on
+                (((-10, -9), (10, -9.4)), ["Coincident", "PointOnObject"]),  # from its corner
+                (((-17, -9), (24.9, -9.5)), ["PointOnObject", "Tangent"])):  # to another edge
+            with self.subTest(spots):
+                self.assertEqual(self.line(*spots), wanted)
+                self.assertTrue(self.hover_text.startswith("Collinear with Rail, "))
+                self.check_in_line()
+                self.undo_all()
+
+    def test_line_shows_that_it_is_in_line(self):
+        self.rail()
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-17, -9, 20))
+        self.hover(self.on_screen(self.on_box(10, -9.6, 20)))
+        point, mark = snapping.active.marks.target
+        self.assertEqual(mark.text, "Collinear")
+        self.assertAlmostEqual(
+            core.frame(self.asm, "HousingLink.").inverse().multVec(point).y, -9, 4)
+        self.finish_drawing()
+        self.check_untouched()
+
+    def test_line_that_is_not_in_line(self):
+        self.rail()
+        self.in_sketch()
+        for spots in (((1, -9), (18, -7.8)),  # 4 degrees
+                      ((1, -13), (18, -13.2))):  # parallel, but 4 mm off
+            with self.subTest(spots):
+                self.assertNotIn("Tangent", self.line(*spots))
+                self.assertNotIn("Collinear", self.hover_text)
+                self.undo_all()
+        self.seat.ViewObject.Autoconstraints = False
+        try:
+            self.assertEqual(self.line((-17, -9), (10, -9.3)), [])
+        finally:
+            self.seat.ViewObject.Autoconstraints = True
+
+    def test_polyline_gets_in_line(self):
+        self.rail()
+        self.in_sketch()
+        kinds = self.line((18, 10), (18, -9.2), (1, -9.3), tool="Sketcher_CreatePolyline")
+        self.assertIn("Tangent", kinds)
+        self.assertEqual(len(self.seat.Geometry), 2)
+        self.check_in_line()
+        self.undo_all()
+
+    def test_cancelled_line_is_forgotten(self):
+        self.rail()
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-17, -9, 20))
+        lines = snapping.active.lines
+        self.assertIsNotNone(lines.start)
+        QtTest.QTest.keyClick(self.view.graphicsView().viewport(), QtCore.Qt.Key_Escape)
+        settle()
+        self.assertIsNone(lines.start)
+        self.finish_drawing()
+        self.check_untouched()
+
+    def test_line_follows_the_edge(self):
+        self.rail()
+        self.in_sketch()
+        self.line((-17, -9), (10, -9.3))
+        self.close_sketch()
+        link = self.asm.Document.RailLink
+        link.Placement = link.Placement.multiply(Placement(Vector(0, 2, 0), Rotation()))
+        commands.recompute(self.box)
+        self.check_in_line()
+        Gui.runCommand("InContext_UpdatePosition")
+        self.check_in_line(y=-7)
+
     # --- constraints to other parts, without converting anything
 
     def with_shapes(self):
@@ -1201,6 +1291,79 @@ class OneFile(GuiBase):
                  if type(w) is marks.Mark and w.isVisible() and w.text]
         self.assertEqual(shown, ["On edge"])
         self.finish_drawing()
+
+    def test_coincident_with_a_middle(self):
+        self.rail()
+        line, _, center = self.with_shapes()
+        middle = self.on_box(-15.4, -9, 20)  # near it is enough
+        tool = "Sketcher_ConstrainCoincidentUnified"
+        for spots, wanted, at in (
+                ((center, middle), (-3, 1, -3, 2, 1, 3), (-15, -9)),
+                ((middle, center), (-3, 1, -3, 2, 1, 3), (-15, -9)),
+                ((center, line), (0, 1, 0, 2, 1, 3), None),  # of the sketch's own line
+                ((line, self.on_ring(radius=0)), (0, 1, 0, 2, -3, 3), None)):
+            for tool_first in (False, True):
+                with self.subTest(wanted=wanted, tool_first=tool_first):
+                    if tool_first:
+                        self.constrain(tool)
+                    texts = []
+                    for spot in spots:
+                        self.click(spot)
+                        texts.append(self.hover_text)
+                    if not tool_first:
+                        self.constrain(tool)
+                    settle(100)
+                    row, = self.seat.Constraints
+                    self.assertEqual(row.Type, "Symmetric")
+                    self.assertEqual((row.First, row.FirstPos, row.Second, row.SecondPos,
+                                      row.Third, row.ThirdPos), wanted)
+                    self.assertTrue(any("the middle of" in text for text in texts), texts)
+                    if at:
+                        off = self.seat.Geometry[1].Center.distanceToPoint(Vector(*at, 0))
+                        self.assertLess(off, 1e-5)
+                    if tool_first:
+                        self.finish_drawing()
+                    self.seat.Document.undo()  # it is one step
+                    settle(100)
+                    self.assertEqual(self.made(), [])
+                    self.undo_all()
+
+    def test_coincident_away_from_the_middle(self):
+        self.rail()
+        _, _, center = self.with_shapes()
+        tool = "Sketcher_ConstrainCoincidentUnified"
+        self.click(center)
+        self.click(self.on_box(-18, -9, 20))
+        self.constrain(tool)
+        settle(100)
+        self.assertEqual(self.made(), [("PointOnObject", 1, 3, -3, 0)])
+        self.undo_all()
+        # Picked at the middle, given up, and picked again somewhere else.
+        self.click(self.on_box(-15, -9, 20))
+        self.click(self.on_box(-22, 20))
+        settle(700)
+        self.click(center)
+        self.click(self.on_box(-18, -9, 20))
+        self.constrain(tool)
+        settle(100)
+        self.assertEqual(self.made(), [("PointOnObject", 1, 3, -3, 0)])
+
+    def test_other_constraints_take_the_whole_edge_at_its_middle(self):
+        self.rail()
+        line, _, _ = self.with_shapes()
+        self.click(line)
+        self.click(self.on_box(-15, -9, 20))
+        self.constrain("Sketcher_ConstrainParallel")
+        self.assertEqual(self.made(), [("Parallel", 0, 0, -3, 0)])
+
+    def test_line_ends_on_a_middle(self):
+        self.rail()
+        self.in_sketch()
+        self.draw("Sketcher_CreateLine", self.on_box(-20, 9, 20), self.on_box(-15.4, -9, 20))
+        self.assertIn("the middle of Rail", self.hover_text)
+        self.finish_drawing()
+        self.assertIn("Symmetric", [c.Type for c in self.seat.Constraints])
+        self.assertLess(self.seat.Geometry[0].EndPoint.distanceToPoint(Vector(-15, -9, 0)), 1e-5)
 
     def test_constraints_with_straight_edges_and_corners(self):
         self.rail()

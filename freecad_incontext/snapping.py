@@ -11,7 +11,7 @@ constraint are all FreeCAD's. Constraint tools get their clicks the same way.
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
-from . import core, dimension, marks, picker, session, settings
+from . import collinear, core, dimension, session, settings
 
 _SHAPES = ("Sketcher_Create", "Sketcher_CompCreate", "Sketcher_CompLine", "Sketcher_CompSlot")
 _NOT_SHAPES = ("Sketcher_CreateFillet", "Sketcher_CreateChamfer", "Sketcher_CompCreateFillets")
@@ -20,6 +20,7 @@ _HARMLESS = ("Sketcher_ToggleConstruction", "Sketcher_Grid", "Sketcher_Snap",
              "Sketcher_RenderingOrder")
 _TEXT = "Sketcher_CreateText"
 _CONSTRAINTS = ("Sketcher_Constrain", "Sketcher_CompConstrain", "Sketcher_CompHorVer")
+COINCIDENT = ("Sketcher_ConstrainCoincidentUnified", "Sketcher_ConstrainCoincident")
 _NOT_CONSTRAINTS = ("Sketcher_ConstrainBlock", "Sketcher_ConstrainLock", "Sketcher_ConstrainGroup")
 
 active = None  # the running Helper, if any
@@ -36,6 +37,7 @@ class Helper(dimension.Helper):
         self.tool = tool
         self.hint = ""
         self.before = len(sketch.Constraints)
+        self.lines = collinear.Tracker(self) if tool in collinear.TOOLS else None
 
     def tool_runs(self):
         # The cursor changes with every constraint the tool suggests.
@@ -55,7 +57,38 @@ class Helper(dimension.Helper):
         if self.tool == _TEXT:
             core.App.ActiveDocument = core.App.activeDocument()
 
+    def eventFilter(self, watched, event):
+        if self.lines and not self.busy:
+            kind = event.type()
+            if kind == QtCore.QEvent.KeyPress and event.key() == QtCore.Qt.Key_Escape or (
+                    watched is self.surface and kind in dimension.PRESS
+                    and event.button() == QtCore.Qt.RightButton):
+                self.lines.cancelled()
+            elif watched is self.surface and kind == QtCore.QEvent.MouseMove \
+                    and not event.buttons() and self._move_in_line(event):
+                return True
+        return super().eventFilter(watched, event)
+
+    def _move_in_line(self, event):
+        """Show the tool the mouse on the edge's line instead. True if it is in line."""
+        position = event.position()
+        hit = self._aim(position)
+        if not hit or hit.get("point") != "line":
+            return False
+        if self._in_sketch():
+            Gui.Selection.clearPreselection()
+        self.busy = "replay"
+        try:
+            self.send(QtCore.QEvent.MouseMove, self.on_screen(dimension.spot(hit)),
+                      event.modifiers())
+        finally:
+            self.busy = False
+        QtCore.QTimer.singleShot(0, lambda: self._hover(position))
+        return True
+
     def check(self):
+        if self.lines and self.running and not self.busy:
+            self.lines.refresh()
         super().check()
         if self.running and not self.busy:
             self.tidy()
@@ -75,14 +108,34 @@ class Helper(dimension.Helper):
     def _find(self, position):
         if not self.sketch.ViewObject.Autoconstraints:
             return None  # switched off in the sketch's panel
-        hit = self.look(position)
-        if hit and not hit.get("point"):
-            middle = marks.middle_of(self.asm.getSubObject(hit["SubName"]))
-            if middle:
-                there = dict(hit, x=middle.x, y=middle.y, z=middle.z, point="middle")
-                if self._off(there, position) <= picker.RADIUS:
-                    return there
-        return hit
+        return self.with_middle(self.look(position), position)
+
+    def _aim(self, position):
+        under = self._in_sketch()
+        if under and "Edge" not in under and "Axis" not in under:
+            return None  # a point of the sketch
+        hit = None if under else self._find(position)
+        if not self.lines or hit and hit.get("point") or not self.sketch.ViewObject.Autoconstraints:
+            return hit
+        return self._in_line(hit, position) or hit
+
+    def _in_line(self, hit, position):
+        """A hit where the line being drawn is in line with an edge, or None."""
+        found = self.lines.find(position)
+        if not found:
+            return None
+        name, edge, end = found
+        # It can end on an edge that it crosses, too.
+        crossed = None
+        if hit and hit["SubName"] != name:
+            other = self.lines.straight(hit["SubName"])
+            there = other.crossing(self.lines.start, edge.along) if other else None
+            if there and (there - end).Length <= edge.length + (end - self.lines.start).Length \
+                    and self.lines.apart(there, end) <= 2 * collinear.REACH:
+                crossed, end = hit["SubName"], there
+        spot = self.editing_transform().multVec(end)
+        return {"SubName": name, "Component": name.rpartition(".")[2], "point": "line",
+                "crossed": crossed, "x": spot.x, "y": spot.y, "z": spot.z}
 
     def _describe(self, hit):
         path, source, element = "", None, ""
@@ -97,19 +150,52 @@ class Helper(dimension.Helper):
 
     def _press(self, event):
         self.check()
-        if not self.running or self._in_sketch():
+        if not self.running:
             return False
-        hit = self._find(event.position())
-        if not hit:
+        hit = self._aim(event.position())
+        if not hit or hit.get("own") is not None:
+            self._native_press(event.position())
             return False
         allowed, text = self._describe(hit)
         if not allowed:
+            self._native_press(event.position())
             return self._refuse(text)
         self.busy, self.released = "link", None
         position, modifiers = event.position(), event.modifiers()
         # Let this event finish before changing the document.
         QtCore.QTimer.singleShot(0, lambda: self.click_linked(hit, position, modifiers))
         return True
+
+    def _native_press(self, position):
+        """The tool gets this click as it is."""
+        if self.lines:
+            self.lines.pressed(self._own_point() or self.on_sketch(position))
+
+    def _own_point(self):
+        """The point of the sketch under the mouse, or None."""
+        name = self._in_sketch()
+        if name == "RootPoint":
+            return core.App.Vector()
+        if not name.startswith("Vertex"):
+            return None
+        return self.sketch.getPoint(*self.sketch.getGeoVertexIndex(int(name[6:]) - 1))
+
+    def _snapped(self, hit):
+        if hit.get("point") != "line":
+            return super()._snapped(hit)
+        if hit["crossed"]:
+            self.link(hit["crossed"])
+        self.lines.pending = self.link(hit["SubName"])
+        return self.on_screen(dimension.spot(hit))
+
+    def replay(self, position, modifiers):
+        if self.lines:
+            self.lines.pressed(self.on_sketch(position))
+        super().replay(position, modifiers)
+
+    def clicked(self, hit):
+        if self.lines and self.running:
+            self.lines.refresh()
 
     def _refuse(self, _):
         return False  # draw there without snapping
@@ -120,14 +206,20 @@ class Constrainer(Helper):
 
     step = "Link for constraint"
     verb = "Constrain to"
-    near = marks.NEAR
 
     def __init__(self, *args):
         super().__init__(*args)
         self.hint = "Click sketch geometry, or an edge or point of any part. Esc: finish."
+        self.middles = Middles(self) if self.tool in COINCIDENT else None
+
+    def _aim(self, position):
+        if self._in_sketch():
+            return self.own_middle(position) if self.middles else None
+        return self._find(position)
 
     def _find(self, position):
-        return self.look(position)
+        hit = self.look(position)
+        return self.with_middle(hit, position) if self.middles else hit
 
     def _describe(self, hit):
         return dimension.Helper._describe(self, hit)
@@ -135,6 +227,56 @@ class Constrainer(Helper):
     def _refuse(self, text):
         QtCore.QTimer.singleShot(0, lambda: dimension.explain(core.InContextError(text)))
         return True
+
+    def _native_press(self, position):
+        if self.middles:
+            self.middles.note_own(position)
+
+    def eventFilter(self, watched, event):
+        if self.middles and watched is self.surface and not self.busy \
+                and event.type() == QtCore.QEvent.MouseButtonRelease:
+            QtCore.QTimer.singleShot(0, self.middles.settle)  # after the tool had it
+        return super().eventFilter(watched, event)
+
+    def clicked(self, hit):
+        if self.middles:
+            self.middles.note(hit)
+            self.middles.settle()
+
+
+class Middles:
+    """Which lines were clicked at their middle, for the Coincident tool.
+
+    The tool itself takes such a click for the line as a whole, and puts a point
+    just anywhere on it.
+    """
+
+    def __init__(self, helper):
+        self.helper = helper
+        self.numbers = set()
+
+    def note(self, hit):
+        """A click on another part was handed on."""
+        numbers = core.external_numbers(self.helper.sketch, *self.helper.linked) \
+            if self.helper.linked else []
+        self._note(numbers[0] if numbers else None, hit.get("point") == "middle")
+
+    def note_own(self, position):
+        """A click on the sketch itself."""
+        self._note(core.edge_number(self.helper._in_sketch()),
+                   self.helper.own_middle(position) is not None)
+
+    def _note(self, number, at_middle):
+        if number is not None:
+            (self.numbers.add if at_middle else self.numbers.discard)(number)
+
+    def settle(self):
+        """Correct the constraint if the tool has made one."""
+        try:
+            if self.numbers and core.on_edge_to_middle(self.helper.sketch, self.numbers):
+                self.numbers.clear()
+        except (ReferenceError, RuntimeError):
+            pass  # the file was closed
 
 
 # --- starting --------------------------------------------------------------
@@ -180,6 +322,9 @@ def _end():
 
 
 def _used(name):
+    if name in COINCIDENT:
+        from . import selecting
+        QtCore.QTimer.singleShot(0, selecting.settle)
     if draws(name) or constrains(name):
         QtCore.QTimer.singleShot(0, lambda: _begin(name))
     elif name in (dimension.TOOL, dimension.GROUP):
