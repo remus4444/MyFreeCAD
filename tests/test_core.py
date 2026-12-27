@@ -382,6 +382,18 @@ class Trouble(Base):
         App.closeDocument(asm.Document.Name)
         self.assertEqual(core.state(ref), core.UNKNOWN)
 
+    def test_source_with_an_error(self):
+        """The reference keeps the last good shape. That is not up to date."""
+        asm, target, source = parts.arm(self.folder)
+        ref, _ = self.reference(asm, target, source)
+        source.Document.Ring.Length = 0
+        recompute_all()
+        self.assertEqual(core.state(ref), core.FAILED)
+        self.assertFalse(core.update_position(ref))
+        source.Document.Ring.Length = 7
+        recompute_all()
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+
     def test_assembly_closed(self):
         asm, target, source = parts.arm(self.folder)
         ref, _ = self.reference(asm, target, source)

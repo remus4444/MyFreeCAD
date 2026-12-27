@@ -20,6 +20,7 @@ MOVED = "Moved"
 FROZEN = "Frozen"
 BROKEN = "Broken off"
 MISSING = "Source missing"
+FAILED = "Source has an error"
 UNKNOWN = "Assembly not open"
 
 # FreeCAD's joint solver stops with parts this far off. Not a real move.
@@ -441,15 +442,21 @@ def state(ref):
         return UNKNOWN
     if resolve(asm, ref.SourcePath) != source:
         return MISSING
-    if same_placement(ref.Placement, capture(asm, ref.TargetPath, ref.SourcePath)):
-        return UP_TO_DATE
-    return MOVED
+    if not same_placement(ref.Placement, capture(asm, ref.TargetPath, ref.SourcePath)):
+        return MOVED
+    return FAILED if _has_error(source) else UP_TO_DATE
+
+
+def _has_error(source):
+    """Whether size changes are stuck. The reference keeps the last good shape."""
+    return source.Shape.isNull() or not all(
+        o.isValid() for o in (source, *getattr(source, "Group", ())))
 
 
 def update_position(ref):
     """Recapture the source's position. Returns True if it changed."""
     now = state(ref)
-    if now == UP_TO_DATE:
+    if now in (UP_TO_DATE, FAILED):
         return False
     if now == UNKNOWN:
         name = os.path.basename(ref.AssemblyFile) or ref.AssemblyDocument
