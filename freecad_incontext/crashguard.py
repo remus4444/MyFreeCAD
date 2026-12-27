@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Prevents two crashes of FreeCAD 26.3.
 
-The first comes after an assembly was open more than once. Each time an assembly is opened for editing, FreeCAD has it listen for workbench
-switches, but when its file is closed only the last of those listeners is
-removed. The others make the next switch, such as opening a sketch, use memory
-that is already freed. Opening a sketch from an open assembly is enough, because
-FreeCAD opens the assembly again when the sketch closes.
+The first comes after an assembly was open more than once. Each time an assembly
+is opened for editing, FreeCAD has it listen for workbench switches, but when its
+file is closed only the last of those listeners is removed. The others make the
+next switch, such as opening a sketch, use memory that is already freed. Opening
+a sketch from an open assembly is enough, because FreeCAD opens the assembly
+again when the sketch closes.
 
 Qt cannot remove one such listener without its handle, only all that belong to
 the main window. Functions in Python that listen are among those, so this waits

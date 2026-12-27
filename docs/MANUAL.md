@@ -142,7 +142,7 @@ To pick another face afterwards, press **Select Face** in the panel first.
 You can start a part right where it belongs.
 
 1. Press **New Part** (1).
-2. Click the flat face it should sit on (2). A plane works too. Click empty space to put it at the assembly's origin.
+2. Click the flat face it should sit on. A plane works too. Click empty space to put it at the assembly's origin.
 
 ![New Part is pressed and the top of the housing lights up](images/new-part.png)
 
@@ -190,7 +190,7 @@ The seat jumps under the bearing.
 
 You can link to a sketch in the assembly too. Put the key dimensions in one sketch, and have every part take its lengths from there.
 
-1. Press **Layout Sketch** (1). It opens a sketch in the assembly itself, on its XY plane. Select a face or plane first to put it there instead.
+1. Press **Layout Sketch** (1). It opens a sketch on the assembly's XY plane. Select a face or plane first to put it there instead.
 2. Draw the layout and give it dimensions, then press **Exit Sketch**.
 3. Select a part and press **Edit in Context**, or start one with **New Part**.
 4. Open a sketch in that part, press **Convert Entities** and click the lines and circles it needs.
@@ -198,7 +198,11 @@ You can link to a sketch in the assembly too. Put the key dimensions in one sket
 
 ![An empty layout sketch in the assembly, with the parts faded](images/layout.png)
 
-Press **Layout Sketch** again to go back to it. It drives the parts, so it cannot be linked to them itself.
+Good to know:
+
+- Press **Layout Sketch** again to go back to it.
+- It drives the parts, so it cannot be linked to them itself.
+- If the parts have their own files, the layout gets one too: `Layout.FCStd`, next to the assembly.
 
 `examples/FourBar/FourBar.FCStd` is made this way. Its sketch *Driving* sets all four lengths, the crank angle and the pin size. Double-click a dimension to change it (1), then press **OK** (2).
 
@@ -212,7 +216,7 @@ Every bar lists *Driving* as its source:
 
 ![The crank being edited in context](images/crank-in-context.png)
 
-> If your parts are in their own files, put the driving sketch in its own file too. Otherwise **Save All** warns about cyclic dependencies. Answering Yes is safe.
+> If you draw a driving sketch in the assembly yourself, without Layout Sketch, and the parts have their own files, FreeCAD's **Save** skips the parts and **Save All** warns about cyclic dependencies. Use Save All and answer Yes. That is safe.
 
 ## Working without links
 

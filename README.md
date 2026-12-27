@@ -59,7 +59,7 @@ You can link to a sketch in the assembly too. Press **Layout Sketch** and draw t
 - **Shift+click** links a line as a guide only. It is not part of the profile, so it is not padded or pocketed.
 - When lines overlap, the one in front is picked. The status bar says which part it belongs to before you click. Hide a part to reach what is behind it.
 - Parts can be in one file or each in their own. Files must be saved before they can be linked.
-- Driving sketch in the assembly and parts in their own files: this works, but FreeCAD's Save All then asks about "cyclic dependencies". Yes is safe. To avoid the question, put the driving sketch in a part file of its own and insert that in the assembly.
+- If the parts have their own files, Layout Sketch makes one for the layout too. A driving sketch that you draw in the assembly yourself also works, but then FreeCAD's Save skips the parts, and Save All asks about "cyclic dependencies". Use Save All and answer Yes.
 - Links that go in a circle are refused, and the message names the parts involved.
 - If a linked edge disappears from the other part, the panel says *Edge lost*. FreeCAD itself does not warn about this.
 - If two parts are within 0.01° of parallel or square, Update Position makes them exactly so. FreeCAD's joints leave tiny tilts that would turn circles into ellipses.
