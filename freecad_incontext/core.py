@@ -676,6 +676,21 @@ def external_name(sketch, obj, element):
     return f"ExternalEdge{-2 - numbers[0]}" if numbers and element.startswith("Edge") else None
 
 
+def external_center(sketch, obj, element):
+    """What the sketch calls the centre of a round external edge, or None."""
+    spots = [(number, 3) for number in external_numbers(sketch, obj, element)
+             if hasattr(sketch.ExternalGeo[-1 - number], "Center")]
+    index = 0
+    while spots:
+        spot = tuple(sketch.getGeoVertexIndex(index))
+        if spot in spots:
+            return f"Vertex{index + 1}"
+        if spot[0] < -len(sketch.ExternalGeo):
+            break  # past the last one
+        index += 1
+    return None
+
+
 def looks_like_a_point(sketch, obj, element):
     """Whether an edge points straight at the sketch, and so shrinks to a dot."""
     numbers = external_numbers(sketch, obj, element)

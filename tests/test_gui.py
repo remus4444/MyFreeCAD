@@ -19,8 +19,8 @@ from PySide6 import QtTest  # not in FreeCAD's PySide shim
 
 import parts
 from freecad_incontext import (
-    colors, commands, core, corner, crashguard, dimension, menu, panel, session, settings,
-    snapping, toolbar)
+    colors, commands, core, corner, crashguard, dimension, marks, menu, panel, selecting,
+    session, settings, snapping, toolbar)
 
 
 def settle(ms=60):
@@ -560,7 +560,7 @@ class OneFile(GuiBase):
             if abs(e.tangentAt(e.FirstParameter).z) > 0.9 and e.BoundBox.XMax < 0 > e.BoundBox.YMax)
         self.start_dimension()
         self.click(self.on_box(-12, -10))
-        dimension.active.pick("HousingLink.BlockPad." + upright)
+        dimension.active.pick({"SubName": "HousingLink.BlockPad." + upright})
         settle()
         self.place("20 mm", (-20, 5))
         self.finish_dimension()
@@ -1057,21 +1057,280 @@ class OneFile(GuiBase):
         self.in_sketch()
         middle = self.on_ring(radius=0)
         self.draw("Sketcher_CreateCircle")
-        self.hover(self.on_screen(middle))
-        self.assertIsNone(snapping.active.hovered)  # not before its edge was touched
-        self.hover(self.on_screen(self.on_ring()))
-        mark, = snapping.active.centers.marks.values()
-        self.assertTrue(mark.isVisible())
-        off = mark.geometry().center() - self.on_screen(middle)
+        marks_ = snapping.active.marks
+        self.hover(QtCore.QPoint(5, 5))
+        self.assertEqual(marks_.crosses, {})
+        self.hover(self.on_screen(middle) + QtCore.QPoint(20, 0))  # it shows from nearby
+        (_, cross), = marks_.crosses.values()
+        self.assertTrue(cross.isVisible())
+        off = cross.pos() + cross.spot - self.on_screen(middle)
         self.assertLessEqual(off.manhattanLength(), 2)
+        self.assertIsNone(marks_.target)
+        self.hover(self.on_screen(middle))  # without touching its edge first
+        self.assertEqual(marks_.target[1].text, "Center")
         self.click(middle)
         self.assertEqual(self.hover_text, "Snap to the center of Bearing, Edge3")
         self.click(self.on_box(20, -15))
         self.finish_drawing()
         self.assertIn(("Coincident", 0, 3, 3), self.snaps())
         surface = self.view.graphicsView().viewport()
-        self.assertEqual([w for w in surface.children() if type(w) is snapping._Mark], [])
+        self.assertEqual([w for w in surface.children() if type(w) is marks.Mark], [])
         self.assertLess(self.seat.Geometry[0].Center.distanceToPoint(Vector(5, 3, 0)), 1e-5)
+
+    def test_circle_snaps_to_corners_and_middles(self):
+        self.rail()
+        self.in_sketch()
+        for spot, word, kind in (((-10, -19, 20), "Corner", "Coincident"),
+                                 ((-15, -9, 20), "Middle", "Symmetric"),
+                                 ((-10, -16.5, 20), "On edge", "PointOnObject")):
+            self.draw("Sketcher_CreateCircle")
+            self.hover(self.on_screen(self.on_box(*spot)))
+            self.assertEqual(snapping.active.marks.target[1].text, word)
+            before = len(self.seat.Constraints)
+            self.click(self.on_box(*spot))
+            self.click(self.on_box(20, -15))
+            self.finish_drawing()
+            self.assertIn(kind, [c.Type for c in self.seat.Constraints[before:]])
+            self.assertLess(
+                self.seat.Geometry[-1].Center.distanceToPoint(Vector(*spot[:2], 0)), 0.3)
+
+    def test_hidden_center_is_not_offered(self):
+        """A round edge covered by another part."""
+        lid = parts.housing(self.box.Document, "Lid", size=50, height=5)
+        self.box.Document.recompute()
+        if not self.split:
+            lid.ViewObject.Visibility = False
+        place = core.frame(self.asm, "HousingLink.")
+        spot = App.Placement(place.multVec(Vector(0, 0, 40)), place.Rotation)
+        parts.link(self.asm, lid, "LidLink", spot)
+        self.asm.Document.recompute()
+        self.in_sketch()
+        self.draw("Sketcher_CreateCircle")
+        self.hover(self.on_screen(self.on_ring(radius=0)))
+        self.assertIsNone(snapping.active.marks.target)
+        self.assertEqual(snapping.active.marks.crosses, {})
+        self.finish_drawing()
+
+    # --- constraints to other parts, without converting anything
+
+    def with_shapes(self):
+        """The open sketch with a loose line, 0, and a loose circle, 1."""
+        self.seat.addGeometry([
+            Part.LineSegment(Vector(-20, -20, 0), Vector(-5, -22, 0)),
+            Part.Circle(Vector(18, -18, 0), Vector(0, 0, 1), 3)])
+        self.seat.Document.recompute()
+        self.seat.Document.clearUndos()
+        self.in_sketch()
+        return self.on_box(-12.5, -21), self.on_box(21, -18), self.on_box(18, -18)
+
+    def constrain(self, tool):
+        action, = Gui.Command.get(tool).getAction()
+        action.trigger()
+        settle(100)
+
+    def made(self):
+        return [(c.Type, c.First, c.FirstPos, c.Second, c.SecondPos)
+                for c in self.seat.Constraints]
+
+    def pairs(self):
+        line, circle, center = self.with_shapes()
+        ring, middle = self.on_ring(angle=4), self.on_ring(radius=0)
+        return (
+            ("Sketcher_ConstrainTangent", line, ring, ("Tangent", 0, 0, -3, 0)),
+            ("Sketcher_ConstrainEqual", circle, ring, ("Equal", 1, 0, -3, 0)),
+            ("Sketcher_ConstrainPerpendicular", line, ring, ("Perpendicular", -3, 0, 0, 0)),
+            ("Sketcher_ConstrainCoincidentUnified", center, middle, ("Coincident", 1, 3, -3, 3)),
+            ("Sketcher_ConstrainCoincidentUnified", center, ring, ("PointOnObject", 1, 3, -3, 0)),
+            ("Sketcher_ConstrainHorizontal", center, middle, ("Horizontal", 1, 3, -3, 3)),
+        )
+
+    def undo_all(self):
+        doc = self.seat.Document
+        Gui.Selection.clearSelection()
+        settle(400)
+        while doc.UndoNames:
+            doc.undo()
+        settle(100)
+        self.assertEqual(self.made(), [])
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(core.references(self.box), [])
+
+    def test_constraint_tool_takes_other_parts(self):
+        for tool, first, second, wanted in self.pairs():
+            with self.subTest(tool):
+                self.constrain(tool)
+                self.assertIsInstance(snapping.active, snapping.Constrainer)
+                self.click(first)
+                self.click(second)
+                self.assertEqual(self.made(), [wanted])
+                self.finish_drawing()
+                self.assertEqual(len(self.seat.ExternalGeometry), 1)
+                self.undo_all()
+
+    def test_select_then_constrain(self):
+        for tool, first, second, wanted in self.pairs():
+            with self.subTest(tool):
+                self.click(first)
+                self.click(second)
+                self.assertRegex(self.hover_text, "^Select .*Bearing, Edge3")
+                self.constrain(tool)
+                self.assertEqual(self.made(), [wanted])
+                settle(400)
+                self.assertEqual(len(self.seat.ExternalGeometry), 1)
+                self.assertIsNone(snapping.active)
+                self.undo_all()
+
+    def test_select_other_part_first(self):
+        line, _, _ = self.with_shapes()
+        self.click(self.on_ring(angle=4))
+        self.click(line)
+        self.constrain("Sketcher_ConstrainTangent")
+        self.assertEqual(self.made(), [("Tangent", -3, 0, 0, 0)])
+
+    def test_constraint_follows_size_and_waits_for_moves(self):
+        _, _, center = self.with_shapes()
+        self.click(center)
+        self.click(self.on_ring(angle=4))
+        self.constrain("Sketcher_ConstrainCoincidentUnified")
+        self.close_sketch()
+
+        def off():
+            circle, ring = self.seat.Geometry[1], self.seat.ExternalGeo[2]
+            return circle.Center.distanceToPoint(ring.Center) - ring.Radius
+        parts.set_od(self.ring, 36)
+        commands.recompute(self.ring, self.box)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Radius, 18, 5)
+        self.assertAlmostEqual(off(), 0, 5)
+        item = self.asm.Document.BearingLink
+        item.Placement = parts.HOUSING_AT.multiply(Placement(Vector(8, 1, 15), Rotation()))
+        commands.recompute(self.box)
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Center.x, 5, 5)
+        Gui.runCommand("InContext_UpdatePosition")
+        self.assertAlmostEqual(self.seat.ExternalGeo[2].Center.x, 8, 5)
+        self.assertAlmostEqual(off(), 0, 5)
+
+    def selected(self):
+        return [n.rpartition(".")[2] for s in Gui.Selection.getSelectionEx("", 0)
+                for n in s.SubElementNames]
+
+    def test_deselecting_leaves_nothing(self):
+        self.in_sketch()
+        self.click(self.on_ring())
+        self.assertEqual(self.selected(), ["ExternalEdge1"])
+        settle(500)
+        self.assertEqual(len(self.seat.ExternalGeometry), 1)  # as long as it is selected
+        self.click(self.on_box(-22, 20))
+        settle(700)
+        self.assertEqual(self.selected(), [])
+        self.check_untouched()
+        self.assertEqual(self.box.Document.UndoNames, [])
+        self.assertEqual(self.box.Document.RedoNames, [])
+
+    def test_closing_with_something_selected_leaves_nothing(self):
+        self.in_sketch()
+        self.click(self.on_ring())
+        self.close_sketch()
+        settle(500)
+        self.assertIsNone(selecting.active)
+        self.check_untouched()
+
+    def test_double_click_selects_once(self):
+        self.in_sketch()
+        surface = self.view.graphicsView().viewport()
+        where = self.on_screen(self.on_ring())
+        self.click(self.on_ring())
+        left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+        for kind, buttons in ((QtCore.QEvent.MouseButtonDblClick, left),
+                              (QtCore.QEvent.MouseButtonRelease, none)):
+            QtWidgets.QApplication.sendEvent(surface, QtGui.QMouseEvent(
+                kind, QtCore.QPointF(where), QtCore.QPointF(surface.mapToGlobal(where)),
+                left, buttons, QtCore.Qt.NoModifier))
+        settle(100)
+        self.assertEqual(self.selected(), ["ExternalEdge1"])
+
+    def test_selection_box_can_start_on_another_part(self):
+        self.with_shapes()
+        surface = self.view.graphicsView().viewport()
+        start, end = self.on_screen(self.on_ring(angle=-0.5)), self.on_screen(self.on_box(12, -24))
+        self.hover(start)
+        left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+        steps = [(QtCore.QEvent.MouseButtonPress, start, left, left)]
+        steps += [(QtCore.QEvent.MouseMove, start + (end - start) * i / 8, none, left)
+                  for i in range(1, 9)]
+        steps += [(QtCore.QEvent.MouseButtonRelease, end, left, none)]
+        for kind, where, button, buttons in steps:
+            QtWidgets.QApplication.sendEvent(surface, QtGui.QMouseEvent(
+                kind, QtCore.QPointF(where), QtCore.QPointF(surface.mapToGlobal(where)),
+                button, buttons, QtCore.Qt.NoModifier))
+            settle(20)
+        settle(100)
+        self.assertTrue(self.selected())
+        self.assertTrue(all("xternal" not in name for name in self.selected()))
+        self.assertEqual(self.seat.ExternalGeometry, [])
+
+    def test_constraint_that_would_make_a_loop(self):
+        ref = core.add_reference(
+            self.asm, self.ring, "BearingLink.", self.box, "HousingLink.")
+        self.ring.Document.recompute()
+        line, _, _ = self.with_shapes()
+        self.click(self.on_ring())  # only the status bar tells why this selects nothing
+        self.assertEqual(self.problems, [])
+        self.assertEqual(self.selected(), [])
+        self.constrain("Sketcher_ConstrainTangent")
+        self.click(line)
+        self.click(self.on_ring())
+        self.assertIn("Bearing depends on Housing", self.problems.pop())
+        self.finish_drawing()
+        self.assertEqual(self.made(), [])
+        self.assertEqual(self.seat.ExternalGeometry, [])
+        self.assertEqual(core.references(self.ring), [ref])
+
+    def test_constraints_without_external_references(self):
+        line, _, _ = self.with_shapes()
+        settings.set_linking(False)
+        try:
+            self.click(line)
+            self.click(self.on_ring())
+            settle(100)
+            self.assertEqual(self.seat.ExternalGeometry, [])
+            Gui.Selection.clearSelection()
+            self.constrain("Sketcher_ConstrainTangent")
+            self.click(line)
+            self.click(self.on_ring())
+            self.assertIn("No External References", self.problems.pop())
+            self.finish_drawing()
+            self.assertEqual(self.made(), [])
+        finally:
+            settings.set_linking(True)
+
+    def dimension_to_center(self, swap):
+        self.start_dimension()
+        spots = [self.on_box(-12, -10), self.on_ring(radius=0)]
+        for spot in reversed(spots) if swap else spots:
+            self.click(spot)
+        self.place("30 mm", at=(-22, 20))
+        self.finish_dimension()
+        row, = self.seat.Constraints
+        self.assertAlmostEqual(row.Value, 30, 5)
+        self.assertEqual((row.FirstPos, row.SecondPos), (3, 3))
+        self.assertEqual({row.First, row.Second}, {0, -3})
+
+    def test_dimension_to_a_center(self):
+        self.dimension_to_center(swap=False)
+
+    def test_dimension_from_a_center(self):
+        self.dimension_to_center(swap=True)
+
+    def test_dimension_with_what_is_selected(self):
+        _, circle, _ = self.with_shapes()
+        self.click(circle)
+        self.click(self.on_ring())
+        self.constrain("Sketcher_Dimension")
+        self.assertEqual(dimension.active.picked, {"Edge2", "ExternalEdge1"})
+        self.place("3 mm", at=(22, 20))
+        self.finish_dimension()
+        (kind, first, _, second, _), = self.made()
+        self.assertEqual((kind, first, second), ("Distance", 1, -3))
 
     def test_undo_a_snapped_line(self):
         self.in_sketch()

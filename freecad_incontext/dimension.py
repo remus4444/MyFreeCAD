@@ -11,15 +11,17 @@ are all FreeCAD's.
 import contextlib
 
 import FreeCADGui as Gui
-from PySide import QtCore, QtWidgets
+from PySide import QtCore, QtGui, QtWidgets
 
-from . import core, picker, session, settings
+from . import core, marks, picker, session, settings
 
 TOOL = "Sketcher_Dimension"
 GROUP = "Sketcher_CompDimensionTools"
 HINT = "Click sketch geometry, or an edge or point of any part. Esc: finish."
 _LEFT = QtCore.Qt.LeftButton
 PRESS = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick)
+
+SPOTS = {"center": "the center of ", "middle": "the middle of ", "corner": "a corner of "}
 
 active = None  # the running Helper, if any
 
@@ -29,6 +31,8 @@ class Helper(picker.Picker):
 
     kinds = ("Vertex", "Edge")
     step = "Link for dimension"  # in the undo list
+    verb = "Dimension to"
+    near = marks.NEAR  # how close centres are marked
 
     def __init__(self, asm, path, sketch):
         super().__init__(asm, path + sketch.Name + ".", None, None)
@@ -38,7 +42,12 @@ class Helper(picker.Picker):
         self.guides = []  # (object, element) added here
         self.links = []  # references made here
         self.steps = 0  # undo steps for them
+        self.hint = HINT  # said when nothing is under the mouse
+        self.allowed = False  # to take what is hovered
         self.handled = False  # the button that is down was dealt with here
+        self.busy = False  # a click is being linked, or handed on
+        self.released = None  # the button came up meanwhile
+        self.marks = marks.Marks(self, self.near)
 
     def tool_runs(self):
         """FreeCAD does not say when a tool ends, but its cursor goes away."""
@@ -67,6 +76,10 @@ class Helper(picker.Picker):
             return
         self.running = False
         self.forget()
+        try:
+            self.marks.close()
+        except RuntimeError:
+            pass  # the view is gone
         QtWidgets.QApplication.instance().removeEventFilter(self)
         core.App.removeDocumentObserver(self)
         say("")
@@ -131,6 +144,15 @@ class Helper(picker.Picker):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if self.busy and watched is self.surface:
+            if self.busy == "replay":
+                return False
+            if kind == QtCore.QEvent.MouseButtonRelease:
+                self.released = event.modifiers()
+                return True
+            return kind in (QtCore.QEvent.MouseMove, *PRESS)
+        if kind == QtCore.QEvent.Leave and watched is self.surface:
+            self.marks.update(None, None)
         if kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
             if event.key() == QtCore.Qt.Key_Escape:
                 self.picked.clear()
@@ -160,36 +182,61 @@ class Helper(picker.Picker):
         element = name[len(self.own_path):] if name.startswith(self.own_path) else ""
         return "" if element.startswith("Constraint") else element
 
+    def look(self, position):
+        """What a click would take: a corner, a centre or an edge."""
+        hit = self.find(position)
+        if hit and hit["Component"].startswith("Vertex"):
+            return dict(hit, point="corner")
+        center = self.marks.center_at(position)
+        if hit and center and self._off(hit, position) < self._off(center, position):
+            return hit  # on the edge of a circle that is tiny on the screen
+        return center or hit
+
+    def _off(self, hit, position):
+        return QtCore.QLineF(self.on_screen(_spot(hit)), position).length()
+
     def _find(self, position):
         # With two picks, the next click is for placing the label.
-        return self.find(position) if len(self.picked) < 2 else None
+        return self.look(position) if len(self.picked) < 2 else None
+
+    def on_screen(self, point):
+        x, y = self.view.getPointOnViewport(point)
+        ratio = self.surface.devicePixelRatioF()
+        return QtCore.QPointF(x / ratio, (self.view.getSize()[1] - 1 - y) / ratio)
+
+    def editing_transform(self):
+        """From the sketch to the assembly."""
+        return Gui.getDocument(self.asm.Document.Name).EditingTransform
 
     def _hover(self, position):
         self.check()
-        if not self.running:
+        if not self.running or self.busy:
             return
-        if self._in_sketch():
-            self.hovered = None  # already lit up by the sketch
-            return
-        hit = self._find(position)
-        name = hit["SubName"] if hit else None
-        if hit:
+        hit = None if self._in_sketch() else self._find(position)
+        now = (hit["SubName"], hit.get("point")) if hit else None
+        if now != self.hovered:
+            if self.hovered and not self._in_sketch():
+                Gui.Selection.clearPreselection()
+            self.hovered = now
+            self.allowed, text = self._describe(hit) if hit else (False, self.hint)
+            say(text)
+        shown = hit if hit and self.allowed else None
+        self.marks.update(position, shown)
+        if shown:
             # The last number says it comes from the tree. The tool would refuse
             # another part's edge under the mouse.
-            Gui.Selection.setPreselection(self.asm, name, hit["x"], hit["y"], hit["z"], 1)
-        elif self.hovered:
-            Gui.Selection.clearPreselection()
-        if name != self.hovered:
-            self.hovered = name
-            say(self._describe(name) if name else HINT)
+            Gui.Selection.setPreselection(
+                self.asm, hit["SubName"], hit["x"], hit["y"], hit["z"], 1)
 
-    def _describe(self, subname):
+    def _describe(self, hit):
+        """(whether a click would take it, what to say)"""
         try:
-            path, source, element = self._source(subname)
+            path, source, element = self._source(hit["SubName"])
             self._check(path, source)
         except core.InContextError as error:
-            return str(error)
-        return f"Dimension to {core.name_of(source)}, {element}"
+            return False, str(error)
+        spot = SPOTS.get(hit.get("point"), "")
+        return True, f"{self.verb} {spot}{core.name_of(source)}, {element}"
 
     def _press(self, event):
         self.check()
@@ -201,12 +248,59 @@ class Helper(picker.Picker):
             return False
         hit = self._find(event.position())
         if hit:
-            name = hit["SubName"]
             # Let this event finish before changing the document.
-            QtCore.QTimer.singleShot(0, lambda: self.running and self.pick(name))
+            QtCore.QTimer.singleShot(0, lambda: self.running and self.pick(hit))
             return True
         self.picked.clear()  # empty space: the tool places the label
         return False
+
+    # --- handing a click on
+
+    def click_linked(self, hit, position, modifiers):
+        """Link to what was hit, and have FreeCAD see the click there."""
+        try:
+            if not self.running:
+                return
+            try:
+                position = self._snapped(hit)
+            except core.InContextError as error:
+                say(str(error))  # the click still counts, without a link
+            self.replay(position, modifiers)
+        finally:
+            self.busy, self.hovered = False, None
+
+    def replay(self, position, modifiers):
+        self.busy = "replay"
+        Gui.Selection.clearPreselection()
+        self.send(QtCore.QEvent.MouseMove, position, modifiers)  # the tool sees the guide
+        self.send(QtCore.QEvent.MouseButtonPress, position, modifiers)
+        if self.released is not None:
+            self.send(QtCore.QEvent.MouseButtonRelease, position, self.released)
+
+    def _snapped(self, hit):
+        """Link to what was hit. Returns where that is on the screen. In a tilted view
+        that is not where the edge is, because the guide lies in the sketch."""
+        to_view = self.editing_transform()
+        point = to_view.inverse().multVec(_spot(hit))
+        point.z = 0
+        if settings.linking() or not self._source(hit["SubName"])[0]:
+            geometry = core.external_geometry(self.sketch, *self.link(hit["SubName"]))
+            if hit.get("point") == "center" and hasattr(geometry, "Center"):
+                point = geometry.Center
+            elif geometry.TypeId == "Part::GeomPoint":
+                point = core.App.Vector(geometry.X, geometry.Y, 0)
+            elif hit.get("point") == "middle":
+                point = (geometry.StartPoint + geometry.EndPoint) * 0.5
+            else:
+                point = geometry.value(geometry.parameter(point))
+        return self.on_screen(to_view.multVec(point))
+
+    def send(self, kind, position, modifiers):
+        left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+        moving, up = kind == QtCore.QEvent.MouseMove, kind == QtCore.QEvent.MouseButtonRelease
+        QtWidgets.QApplication.sendEvent(self.surface, QtGui.QMouseEvent(
+            kind, position, QtCore.QPointF(self.surface.mapToGlobal(position)),
+            none if moving else left, none if moving or up else left, modifiers))
 
     # --- linking
 
@@ -264,13 +358,14 @@ class Helper(picker.Picker):
         self.steps += not booked and doc.UndoCount > count
         return source, element
 
-    def pick(self, subname):
+    def pick(self, hit):
+        subname, center = hit["SubName"], hit.get("point") == "center"
         doc = self.sketch.Document
         try:
             path, source, _ = self._source(subname)
             self._check(path, source)
         except core.InContextError as error:
-            _explain(error)
+            explain(error)
             return
         # Drops the tool's unfinished preview, which would end up in our undo
         # step. The tool makes a new one with every pick.
@@ -279,10 +374,32 @@ class Helper(picker.Picker):
             source, element = self.link(subname)
         except core.InContextError as error:
             self.picked.clear()  # the tool starts over without its preview
-            _explain(error)
+            explain(error)
+            return
+        name = core.external_center(self.sketch, source, element) if center else None
+        if name:
+            self.picked.add(name)
+            self._click_on(name, hit)
             return
         self.picked.add(core.external_name(self.sketch, source, element) or subname)
         Gui.Selection.addSelection(doc.Name, source.Name, element)
+
+    def _click_on(self, name, hit):
+        """Click a point of the sketch. Without moving the mouse there, which the tool
+        does not survive after its preview was dropped."""
+        self.busy = "replay"
+        try:
+            Gui.Selection.setPreselection(
+                self.asm, self.own_path + name, hit["x"], hit["y"], hit["z"])
+            position = self.on_screen(_spot(hit))
+            for kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease):
+                self.send(kind, position, QtCore.Qt.NoModifier)
+        finally:
+            self.busy = False
+
+
+def _spot(hit):
+    return core.App.Vector(hit["x"], hit["y"], hit["z"])
 
 
 def remove_unused(sketch, guides, links):
@@ -304,7 +421,7 @@ def remove_unused(sketch, guides, links):
 
 # --- starting --------------------------------------------------------------
 
-_explain = _stop_others = None
+explain = _stop_others = None
 _hooked = []  # keeps the actions alive
 
 
@@ -327,11 +444,15 @@ def _begin():
     if asm is None or core.body_of(sketch) is None or core.is_layout(sketch):
         return  # not opened from an assembly; the tool works as always
     _stop_others()
+    from . import selecting
     helper = Helper(asm, path, sketch)
     if is_tool_cursor(helper.cursor):
         active = helper
+        active.picked = selecting.just_selected()
         active.start()
         say(HINT)
+    else:
+        helper.marks.close()
 
 
 def begin_soon(*_):
@@ -368,7 +489,7 @@ class _GuiObserver:
 _observer = _GuiObserver()
 
 
-def install(explain, stop_others):
-    global _explain, _stop_others
-    _explain, _stop_others = explain, stop_others
+def install(explain_with, stop_others):
+    global explain, _stop_others
+    explain, _stop_others = explain_with, stop_others
     Gui.addDocumentObserver(_observer)
