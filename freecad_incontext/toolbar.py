@@ -64,7 +64,12 @@ class Toolbar(QtWidgets.QToolBar):
         choice.triggered.connect(colors.switch)
         edit = self.buttons["InContext_Edit"]
         edit.setMenu(menu)
-        self.widgetForAction(edit).setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        button = self.widgetForAction(edit)
+        button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        # FreeCAD's themes make room for the arrow of buttons with this name.
+        button.setObjectName("qt_toolbutton_menubutton")
+        button.style().unpolish(button)
+        button.style().polish(button)
 
     @staticmethod
     def _set_fade(percent):
