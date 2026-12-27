@@ -63,6 +63,37 @@ Press **Exit Context** (1). The faded parts come back.
 
 ![The finished seat, with Exit Context marked](images/exit.png)
 
+## While you edit a part
+
+![A sketch in context, with the label in the corner, a fully defined circle in black and a loose line in blue](images/editing.png)
+
+- **The label in the corner** (1) says what you are editing. Its button closes the sketch first, and then the part.
+- **Edit in Context** stays pressed while you edit a part. Press it again to go back to the assembly.
+- **Right-click** a part, in the tree or in the 3D view, for *Edit in Context* and *Exit Context*.
+- **The little arrow** next to Edit in Context has two choices: how see-through the other parts are, and whether sketch lines turn blue and black.
+
+**Colours in a sketch.** Lines that can still move are blue (2), fully defined lines are black (3). On a dark background they are light blue and white. FreeCAD's own colours come back when you close the sketch.
+
+## Drawing on other parts
+
+FreeCAD's drawing tools snap to the parts around you while you edit in context. There is nothing to switch on.
+
+1. Open a sketch in context and pick a drawing tool, such as **Line**.
+2. Point at an edge or corner of another part. It lights up, and the bottom left corner says *Snap to Bearing, Edge3*.
+3. Click. The point lands on the edge and gets its constraint by itself.
+
+![A line that is about to start on the bearing's outer edge](images/snap.png)
+
+**Centres:** rest the mouse on a round edge for a moment. A small orange cross marks its centre, and you can snap to that too. That is the quickest way to draw a hole concentric with a bearing.
+
+![The centre of the bearing is marked with a cross](images/snap-center.png)
+
+Good to know:
+
+- The dashed purple guide holds the link, just like with Smart Dimension. If you cancel the tool, it goes away by itself.
+- Snapping follows the **Auto constraints** setting in the sketch panel. Switch that off to draw freely.
+- Undo takes one step more than usual: the last one removes the link.
+
 ## Dimensions to other parts
 
 You can dimension straight to another part, without converting its edges first. This puts a screw hole 5 mm from the bearing.
@@ -90,6 +121,30 @@ Good to know:
 - An edge that points straight at you counts as a point.
 - To undo, press ⌘Z twice (Ctrl+Z): once for the dimension, once for the link.
 - If you delete a dimension later, delete its dashed guide too if you no longer need it.
+
+## Pads and pockets up to another part
+
+A pad or pocket can end at a face of another part, so its length follows too.
+
+1. Press **Pad** or **Pocket** and set *Type* to **Up to face** (1).
+2. Click the face of the other part (2). The bottom left corner says *Up to Bearing, Face4*.
+3. Press **OK**.
+
+![The Pad panel set to Up to face, with the top of the bearing picked](images/up-to-face.png)
+
+To pick another face afterwards, press **Select Face** in the panel first.
+
+## Working without links
+
+Press **No External References** when you want to look at the other parts but not depend on them. It stays pressed until you press it again.
+
+While it is on:
+
+- **Convert Entities** copies the geometry. It will not follow the other part.
+- Drawing tools still snap to other parts, but add no constraint to them.
+- **Smart Dimension** and **Up to face** refuse other parts and say why.
+
+Links you made before keep working.
 
 ## Changing a size
 
@@ -142,7 +197,7 @@ Every bar lists *Driving* as its source:
 
 ## The References panel
 
-It opens with Edit in Context, or when you press **References**.
+It opens with Edit in Context, or when you press **References**. While you edit a part, or have one selected, it lists that part's links. Otherwise it lists every part in the assembly that has links. Double-click a row to select the part it points at.
 
 ![The References panel with its buttons numbered](images/panel.png)
 
@@ -180,4 +235,5 @@ Reference both from a third thing instead, such as a driving sketch.
 | "Save … first" | Save every part once before linking parts in different files |
 | "… is not the finished shape of …" | You clicked an earlier step of that part. Show its last feature and click that |
 | Edge lost | Convert the new edge and delete the old one from the sketch |
-| The undo button does nothing | It only looks at the file in front. While you edit in context, use ⌘Z (Ctrl+Z). For a change you made in another file, click that file's tab first |
+| Undo does nothing | It only looks at the file in front, and at the part you are editing in context. For a change in another file, click that file's tab first |
+| A drawing tool does not snap to another part | Open the sketch from the assembly, with Edit in Context. Check that **Auto constraints** is on in the sketch panel |
