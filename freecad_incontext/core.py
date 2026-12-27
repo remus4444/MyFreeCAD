@@ -301,15 +301,55 @@ def add_reference(asm, target, target_path, source, source_path):
     return ref
 
 
+def _all_references():
+    for doc in App.listDocuments().values():
+        for ref in doc.findObjects("PartDesign::SubShapeBinder"):
+            if is_reference(ref):
+                yield ref
+
+
 def _links_to(doc):
     """(reference, its file) for links to this file in other open files."""
-    for other in App.listDocuments().values():
-        if other == doc:
-            continue
-        for ref in other.findObjects("PartDesign::SubShapeBinder"):
-            source = source_of(ref) if is_reference(ref) else None
-            if source and source.Document == doc:
-                yield ref, other
+    for ref in _all_references():
+        source = source_of(ref)
+        if source and source.Document == doc != ref.Document:
+            yield ref, ref.Document
+
+
+def _looks_like_source(ref, source):
+    """Whether a reference still has the size and shape of its source."""
+    ours, theirs = ([_fingerprint(e) for e in _local_shape(o).Edges] for o in (ref, source))
+
+    def same():
+        return len(ours) == len(theirs) and all(
+            abs(a - b) < 1e-5 for x, y in zip(ours, theirs) for a, b in zip(x, y))
+
+    if same():
+        return True
+    for prints in (ours, theirs):  # sketches are numbered differently
+        prints.sort(key=lambda numbers: [round(n, 3) for n in numbers])
+    return same()
+
+
+def mark_missed(docs):
+    """Mark links that missed a size change while their file was closed.
+
+    FreeCAD notices some of these when it opens a file, and then waits for a
+    refresh. It does not if the changed file was opened first. Returns the files
+    with the changed sources.
+    """
+    changed = []
+    for ref in _all_references():
+        source = source_of(ref)
+        if (
+            source and source.Document != ref.Document and ref.BindMode == "Synchronized"
+            and (source.Document in docs or ref.Document in docs)
+            and not source.Shape.isNull()
+            and ("Touched" in ref.State or not _looks_like_source(ref, source))
+        ):
+            ref.touch()
+            changed.append(source.Document)
+    return list(dict.fromkeys(changed))
 
 
 def mark_outdated(doc):
@@ -331,6 +371,23 @@ def followers(doc):
     return list(dict.fromkeys(parts + assemblies))
 
 
+def links_by_file(doc):
+    """(reference, assembly) where one is in this file and the other is not."""
+    found = []
+    for ref in _all_references():
+        asm = find_assembly(ref)
+        if asm and asm.Document != ref.Document and doc in (asm.Document, ref.Document):
+            found.append((ref, asm))
+    return found
+
+
+def store_file(ref, asm):
+    """Note the assembly's file again, after one of the two was saved elsewhere."""
+    path = _relative(asm.Document, ref.Document)
+    if ref.AssemblyFile != path:
+        ref.AssemblyFile = path
+
+
 def find_assembly(ref):
     """The open assembly a reference was captured from, or None."""
     docs = list(App.listDocuments().values())
@@ -346,6 +403,8 @@ def find_assembly(ref):
             found = [d for d in docs if os.path.basename(d.FileName) == name]
             if len(found) > 1:
                 return None
+        if not found and not os.path.exists(wanted):
+            return _find_renamed(ref, docs)
     else:
         found = [ref.Document]
     for doc in found:
@@ -353,6 +412,20 @@ def find_assembly(ref):
         if asm and asm.getSubObject(ref.TargetPath, retType=1):
             return asm
     return None
+
+
+def _find_renamed(ref, docs):
+    """The one open assembly that has both parts where the reference says."""
+    found = []
+    for doc in docs:
+        asm = doc.getObject(ref.AssemblyObject)
+        if (
+            asm and asm.isDerivedFrom("Assembly::AssemblyObject") and source_of(ref)
+            and resolve(asm, ref.TargetPath) == body_of(ref)
+            and resolve(asm, ref.SourcePath) == source_of(ref)
+        ):
+            found.append(asm)
+    return found[0] if len(found) == 1 else None
 
 
 def state(ref):

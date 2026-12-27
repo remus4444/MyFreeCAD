@@ -984,6 +984,57 @@ class SeparateFiles(OneFile):
         self.skipTest("same code as with one file")
 
 
+    # --- files
+
+    def save_and_close(self):
+        for doc in (self.ring.Document, self.box.Document, self.asm.Document):
+            doc.save()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+
+    def file(self, name):
+        return os.path.join(self.folder, name + ".FCStd")
+
+    def test_size_changed_while_the_part_was_closed(self):
+        self.convert_edge()
+        session.leave()
+        self.save_and_close()
+        # FreeCAD only notices this by itself if Bearing is not opened first.
+        for od, order in ((36, ["Arm"]), (40, ["Bearing", "Arm"]), (44, ["Housing"])):
+            with self.subTest(order):
+                doc = App.openDocument(self.file("Bearing"))
+                parts.set_od(doc.Bearing, od)
+                doc.recompute()
+                doc.save()
+                App.closeDocument(doc.Name)
+                for name in order:
+                    App.openDocument(self.file(name))
+                settle(300)
+                seat = App.getDocument("Housing").Seat
+                self.assertAlmostEqual(seat.ExternalGeo[2].Radius, od / 2, 5)
+                for name in list(App.listDocuments()):
+                    App.closeDocument(name)
+
+    def test_opening_unchanged_files_does_not_mark_them_as_changed(self):
+        self.convert_edge()
+        session.leave()
+        self.save_and_close()
+        App.openDocument(self.file("Arm"))
+        settle(300)
+        self.assertEqual([n for n in App.listDocuments() if Gui.getDocument(n).Modified], [])
+
+    def test_links_survive_save_as(self):
+        ref = self.convert_edge()
+        session.leave()
+        self.asm.Document.saveAs(self.file("Arm2"))
+        self.assertEqual(ref.AssemblyFile, "Arm2.FCStd")
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+        os.mkdir(os.path.join(self.folder, "parts"))
+        self.box.Document.saveAs(self.file("parts/Housing2"))
+        self.assertEqual(ref.AssemblyFile, "../Arm2.FCStd")
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+
+
 class Nested(GuiBase):
     """The bearing sits in a sub-assembly that is itself moved."""
 

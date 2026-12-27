@@ -358,6 +358,30 @@ class Trouble(Base):
         doc.saveAs(os.path.join(self.folder, "third.FCStd"))
         self.assertEqual(core.state(doc.Context), core.UP_TO_DATE)
 
+    def test_assembly_renamed_outside_freecad(self):
+        asm, target, source = parts.arm(self.folder)
+        self.reference(asm, target, source)
+        for doc in (source.Document, target.Document, asm.Document):
+            doc.save()
+        for name in list(App.listDocuments()):
+            App.closeDocument(name)
+        os.rename(os.path.join(self.folder, "Arm.FCStd"), os.path.join(self.folder, "New.FCStd"))
+        asm = App.openDocument(os.path.join(self.folder, "New.FCStd")).Assembly
+        ref, = core.references(App.getDocument("Housing").Housing)
+        self.assertEqual(core.find_assembly(ref), asm)
+        self.assertEqual(core.state(ref), core.UP_TO_DATE)
+
+    def test_other_assembly_is_not_mistaken_for_a_closed_one(self):
+        asm, target, source = parts.arm(self.folder)
+        ref, _ = self.reference(asm, target, source)
+        other = App.newDocument("Other")
+        other.saveAs(os.path.join(self.folder, "Other.FCStd"))
+        twin = other.addObject("Assembly::AssemblyObject", "Assembly")
+        parts.link(twin, target, "HousingLink")
+        parts.link(twin, source, "BearingLink")
+        App.closeDocument(asm.Document.Name)
+        self.assertEqual(core.state(ref), core.UNKNOWN)
+
     def test_assembly_closed(self):
         asm, target, source = parts.arm(self.folder)
         ref, _ = self.reference(asm, target, source)
