@@ -25,6 +25,8 @@ The **In-Context** toolbar shows up in Part Design, Sketcher and Assembly.
 | References | Shows what the part depends on. Update, freeze or break each link. |
 | Exit Context | Puts the view back as it was. |
 
+**[Illustrated manual](docs/MANUAL.md)**: every step with pictures.
+
 ## Two-minute walkthrough
 
 Copy `examples/Arm` somewhere first, then open `Arm.FCStd`. A bearing sits 1 mm proud of a housing, on an arm that folds.
