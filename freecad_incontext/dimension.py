@@ -324,7 +324,7 @@ def _begin():
     if active:
         active.stop()
     asm, path, sketch = session.edited_sketch() or (None, "", None)
-    if asm is None or core.body_of(sketch) is None:
+    if asm is None or core.body_of(sketch) is None or core.is_layout(sketch):
         return  # not opened from an assembly; the tool works as always
     _stop_others()
     helper = Helper(asm, path, sketch)

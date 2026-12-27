@@ -15,6 +15,7 @@ import os
 import FreeCAD as App
 
 GROUP = "InContext"
+LAYOUT_MARK = "InContextLayout"
 UP_TO_DATE = "Up to date"
 MOVED = "Moved"
 FROZEN = "Frozen"
@@ -66,6 +67,23 @@ def is_body(obj):
 
 def is_sketch(obj):
     return obj is not None and obj.isDerivedFrom("Sketcher::SketchObject")
+
+
+def is_layout_part(obj):
+    """Whether this is a layout that has its own file, like the parts.
+
+    Parts in other files that follow a sketch in the assembly's file would make
+    the files refer to each other. FreeCAD then warns about "cyclic dependencies"
+    on Save All, and Save leaves the parts out without saying so.
+    """
+    return obj is not None and hasattr(obj, LAYOUT_MARK)
+
+
+def is_layout(sketch):
+    """Whether parts follow this sketch, so that it cannot follow one itself."""
+    parent = sketch.getParentGeoFeatureGroup()
+    return parent is not None and (
+        parent.isDerivedFrom("Assembly::AssemblyObject") or is_layout_part(parent))
 
 
 def resolve(asm, path):

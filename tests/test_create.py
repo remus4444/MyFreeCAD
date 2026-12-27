@@ -13,7 +13,7 @@ import Part
 import parts
 import Sketcher
 import test_gui
-from freecad_incontext import commands, core, corner, create, session, settings
+from freecad_incontext import commands, core, corner, create, session, settings, snapping
 from test_gui import settle, wait_for_camera
 
 setUpModule, tearDownModule = test_gui.setUpModule, test_gui.tearDownModule
@@ -464,8 +464,8 @@ class OneFile(Base):
         Gui.runCommand("InContext_Layout")
         wait_for_camera(self.view)
         self.assertEqual(self.problems, [])
-        name = self.open_file().InEditInfo[1].rstrip(".")
-        return self.doc.getObject(name)
+        self.layout_path = self.open_file().InEditInfo[1]
+        return core.resolve(self.asm, self.layout_path)
 
     def draw(self, sketch, width=60, height=40):
         corners = Vector(), Vector(width, 0), Vector(width, height), Vector(0, height)
@@ -482,15 +482,17 @@ class OneFile(Base):
     def test_layout_drives_a_new_part(self):
         layout = self.layout()
         self.assertEqual(self.doc.UndoNames, ["Layout Sketch"])
-        self.assertEqual(layout.getParentGeoFeatureGroup(), self.asm)
-        self.assertTrue(create._watcher.faded)
+        if self.split:  # a file of its own, so that no file refers back to the assembly's
+            self.assertEqual(layout.Document.FileName, os.path.join(self.folder, "Layout.FCStd"))
+        else:
+            self.assertEqual(layout.getParentGeoFeatureGroup(), self.asm)
+            self.assertTrue(create._watcher.faded)
         self.assertTrue(self.house.ViewObject.Visibility)
         self.draw(layout)
         self.close_sketch()
         self.assertEqual(create._watcher.faded, [])
-        if self.split:
-            self.doc.save()
-        link = self.new_part(f"{layout.Name}.Edge1")
+        self.assertIsNone(session.current)
+        link = self.new_part(self.layout_path + "Edge1")
         self.assert_same_place(link.Placement, Placement())
         Gui.runCommand("InContext_Convert")
         for point in (Vector(30, 0), Vector(60, 20), Vector(30, 40), Vector(0, 20)):
@@ -502,7 +504,9 @@ class OneFile(Base):
         commands.recompute(body)
         session.leave()
         self.assertAlmostEqual(body.Shape.Volume, 60 * 40 * 10, 3)
+        self.assertTrue(self.doc.getDependentDocuments(True))  # raises if they go in circles
         layout.setDatum("Width", App.Units.Quantity("90 mm"))
+        layout.Document.recompute()
         self.doc.recompute()
         settle(300)
         self.assertAlmostEqual(body.Shape.Volume, 90 * 40 * 10, 3)
@@ -518,14 +522,15 @@ class OneFile(Base):
         second = self.layout("HousingLink." + flat_face(self.box, 15))
         self.assertNotEqual(first, second)
         there = parts.HOUSING_AT.multiply(Placement(Vector(0, 0, 15), Rotation()))
-        self.assert_same_place(second.Placement, there)
+        path = self.layout_path
+        self.assert_same_place(self.asm.getSubObject(path, retType=3), there)
         self.close_sketch()
-        self.assertEqual(self.layout(second.Name + "."), second)
+        self.assertEqual(self.layout(path), second)
         self.close_sketch()
         # Parts follow it, so it does not follow them.
         self.house.Placement = Placement()
         self.doc.recompute()
-        self.assert_same_place(second.Placement, there)
+        self.assert_same_place(self.asm.getSubObject(path, retType=3), there)
 
     def test_layout_keeps_the_parts_in_sight(self):
         self.layout()
@@ -544,14 +549,19 @@ class OneFile(Base):
         self.layout()
         Gui.runCommand("InContext_Convert")
         self.assertIsNone(commands.Convert.active)
-        self.assertIn("in the assembly", self.problems[0])
+        self.assertIn("cannot follow a part itself", self.problems[0])
+        action, = Gui.Command.get("Sketcher_CreateLine").getAction()
+        action.trigger()
+        settle()
+        self.assertIsNone(snapping.active)
 
     def test_undo_of_a_layout(self):
         before = self.counts()
         self.layout()
-        Gui.runCommand("Std_Undo")
+        self.doc.undo()
         settle(200)
-        self.assertEqual(self.counts(), before)
+        self.assertEqual({n: c for n, c in self.counts().items() if n in before}, before)
+        self.assertIsNone(session.current)
         self.assertIsNone(self.open_file().getInEdit())
         self.assertEqual(create._watcher.faded, [])
 

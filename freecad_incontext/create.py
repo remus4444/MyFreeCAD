@@ -95,6 +95,8 @@ def spot_at(asm, subname):
     if obj is None:
         return None
     owner, owner_path, item_path = _walk(asm, subname)
+    if item_path and core.is_sketch(obj) and core.is_layout_part(obj.getParentGeoFeatureGroup()):
+        item_path = ""  # a layout stands for the assembly itself
     if _is_plane(obj) or (core.is_sketch(obj) and not item_path):
         placement, element = asm.getSubObject(path, retType=3), ""
     elif element.startswith("Face"):
@@ -454,8 +456,9 @@ def _look_at(view, point):
     camera.position.setValue(*(point - ahead))
 
 
-def new_part(spot, name):
+def new_part(spot, name, is_layout=False):
     """Make a part at the spot and open a sketch in it. All of it, or nothing."""
+    step = "Layout Sketch" if is_layout else "New Part"
     owner = spot.owner
     if session.current:
         session.leave()
@@ -467,17 +470,20 @@ def new_part(spot, name):
     file, path = None, ""
     done = []
     try:
-        with _steps("New Part", owner.Document, spot.asm.Document):
+        with _steps(step, owner.Document, spot.asm.Document):
             if _in_own_files(owner):
                 file, path = _new_file(name), _file_for(owner, name)
             body, sketch = _add_body(file or owner.Document, name)
+            if is_layout:
+                body.addProperty(  # hidden
+                    "App::PropertyBool", core.LAYOUT_MARK, core.GROUP, "Drives other parts", 4)
             if file:
                 file.saveAs(path)
                 file.clearUndos()
             else:
                 body.ViewObject.Visibility = False  # seen through the link
             link = _link(spot, body, name)
-            if settings.linking():  # else it is only put there, and can be moved
+            if settings.linking() or is_layout:  # else it is only put there, and can be moved
                 _hold(spot, link)
             owner.Document.recompute()
             spot.asm.Document.recompute()
@@ -571,20 +577,45 @@ def _ride(joint, changed):
 # --- Layout Sketch ---------------------------------------------------------
 
 
-def is_layout(sketch):
-    """Whether a sketch is in the assembly itself and not in a part."""
-    return _is_assembly(sketch.getParentGeoFeatureGroup())
-
-
 def _selected_sketch():
-    """(assembly, path) of a selected sketch that is not in a part."""
+    """(assembly, path) of a selected layout, or of another sketch not in a part."""
     for sel in Gui.Selection.getSelectionEx("", 0):
         for sub in sel.SubElementNames if _is_assembly(sel.Object) else ():
             path = sub[:sub.rfind(".") + 1]
             obj = core.resolve(sel.Object, path) if path else None
-            if core.is_sketch(obj) and not _walk(sel.Object, sub)[2]:
-                return sel.Object, path
+            if core.is_sketch(obj):
+                if (not _walk(sel.Object, sub)[2]
+                        or core.is_layout_part(obj.getParentGeoFeatureGroup())):
+                    return sel.Object, path
+            elif core.is_layout_part(obj):
+                return sel.Object, _sketch_path(path, obj)
     return None
+
+
+def _sketch_path(path, body):
+    sketch = next((o for o in body.Group if core.is_sketch(o)), None)
+    if sketch is None:
+        raise core.InContextError(f"{body.Label} has no sketch any more.")
+    return f"{path}{sketch.Name}."
+
+
+def _find_layout(asm):
+    """The path of the layout in an assembly, or None."""
+    for obj in asm.Group:
+        if core.is_sketch(obj) and obj.Name.startswith(LAYOUT):
+            return obj.Name + "."
+        if obj.isDerivedFrom("App::Link") and core.is_layout_part(obj.getLinkedObject(True)):
+            return _sketch_path(obj.Name + ".", obj.getLinkedObject(True))
+    return None
+
+
+def _add_layout_part(spot):
+    number, name = 1, LAYOUT
+    while name_problem(spot.owner, name):
+        number += 1
+        name = f"{LAYOUT}{number}"
+    # Parts follow the layout, so it must not be held by one.
+    new_part(Spot(spot.asm, spot.asm, "", spot.placement), name, is_layout=True)
 
 
 def _add_layout(spot):
@@ -614,21 +645,37 @@ def layout():
     if not found:
         spot = selected_spot()
         asm = spot.asm if spot else current_assembly()[0]
-        sketch = None if spot else next(
-            (o for o in asm.Group if core.is_sketch(o) and o.Name.startswith(LAYOUT)), None)
-        if sketch is None:
-            sketch = _add_layout(spot or spot_at_origin(asm))
-        found = asm, sketch.Name + "."
+        path = None if spot else _find_layout(asm)
+        if path is None:
+            place = spot or spot_at_origin(asm)
+            if _in_own_files(asm):
+                _add_layout_part(place)
+                if not spot:
+                    _look_at(session.current.view, _middle(asm))
+                return
+            path = _add_layout(place).Name + "."
+        found = asm, path
     asm, path = found
     session.leave()
     gui_doc = Gui.getDocument(asm.Document.Name)
     if gui_doc.getInEdit():
         session.stop_editing(gui_doc)
+    body = core.body_of(core.resolve(asm, path))
+    if body:
+        session.enter(asm, path[:path.rstrip(".").rfind(".") + 1], body)
     if not gui_doc.setEdit(asm, 0, path):
         raise core.InContextError("FreeCAD could not open the layout sketch.")
     if not spot:
         # FreeCAD looks at the sketch's origin, and the parts can be far from that.
         _look_at(gui_doc.activeView(), _middle(asm))
+
+
+def _leave_layout():
+    """Closing a layout goes straight back to the assembly, wherever it is kept."""
+    now = session.current
+    if (now and core.exists(now.body) and core.is_layout_part(now.body)
+            and not Gui.getDocument(now.asm.Document.Name).getInEdit()):
+        session.leave()
 
 
 class _Watcher:
@@ -641,7 +688,7 @@ class _Watcher:
         stop_picking()
         self.restore()
         sketch = getattr(view_provider, "Object", None)
-        if not core.is_sketch(sketch) or not is_layout(sketch):
+        if not core.is_sketch(sketch) or not _is_assembly(sketch.getParentGeoFeatureGroup()):
             return
         session.show_dependents(sketch)
         for obj in sketch.getParentGeoFeatureGroup().Group:
@@ -653,6 +700,7 @@ class _Watcher:
 
     def slotResetEdit(self, _):
         self.restore()
+        QtCore.QTimer.singleShot(0, _leave_layout)
 
     def slotDeletedDocument(self, _):
         stop_picking()

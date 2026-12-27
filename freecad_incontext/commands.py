@@ -150,10 +150,10 @@ class Convert(Command):
             return
         asm, path, sketch = session.edited_sketch()
         body = core.body_of(sketch)
-        if create.is_layout(sketch):
+        if core.is_layout(sketch):
             raise core.InContextError(
-                "This sketch is in the assembly, for the parts to follow. It cannot follow a part "
-                "itself. Convert its lines in the sketch of a part."
+                "The parts follow this sketch, so it cannot follow a part itself. "
+                "Convert its lines in the sketch of a part."
             )
         if asm is None or body is None:
             raise core.InContextError(

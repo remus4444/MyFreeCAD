@@ -30,7 +30,8 @@ class OneFile(test_create.Base):
         Gui.Selection.clearSelection()
         Gui.runCommand("InContext_Layout")
         settle(300)
-        sketch = self.doc.getObject(self.open_file().InEditInfo[1].rstrip("."))
+        self.layout_path = self.open_file().InEditInfo[1]
+        sketch = core.resolve(self.asm, self.layout_path)
         pins = [Vector(), Vector(20, 35), Vector(100, 60), Vector(100, 0)]
         for i in range(4):
             sketch.addGeometry(Part.LineSegment(pins[i], pins[(i + 1) % 4]))
@@ -46,8 +47,6 @@ class OneFile(test_create.Base):
         self.doc.recompute()
         self.assertEqual(sketch.solve(), 0)
         self.close_sketch()
-        if self.split:
-            self.doc.save()
         return sketch
 
     def links(self):
@@ -58,7 +57,7 @@ class OneFile(test_create.Base):
 
     def bar(self, layout, i):
         """Make one bar: New Part on the layout, a slot from pin to pin, a pad."""
-        link = self.new_part(f"{layout.Name}.Edge{i + 1}")
+        link = self.new_part(f"{self.layout_path}Edge{i + 1}")
         body, sketch = session.current.body, session.edited_sketch()[2]
         start, end = layout.getPoint(i, 1), layout.getPoint(i, 2)
         self.draw("Sketcher_CreateSlot", start, end, end + Vector(3, 7))
@@ -101,7 +100,7 @@ class OneFile(test_create.Base):
                             ("Ground", 110), ("Angle", 75), ("Crank", 45)):
             unit = "deg" if name == "Angle" else "mm"
             layout.setDatum(name, App.Units.Quantity(f"{value} {unit}"))
-            self.doc.recompute()
+            commands.recompute(layout)
             settle(300)
             self.check_bars(layout, bodies)
         for body in bodies:
@@ -172,6 +171,7 @@ class OneFile(test_create.Base):
     def test_everything_after_saving_and_reopening(self):
         layout = self.layout()
         bodies = [self.bar(layout, i) for i in range(2)]
+        self.assertTrue(self.doc.getDependentDocuments(True))  # raises if files go in circles
         path = self.doc.FileName
         if not path:
             path = self.folder + "/All.FCStd"
@@ -183,12 +183,13 @@ class OneFile(test_create.Base):
             App.closeDocument(name)
         self.doc = App.openDocument(path)
         settle(500)
-        layout = self.doc.getObject("Layout")
+        asm = next(o for o in self.doc.Objects if o.isDerivedFrom("Assembly::AssemblyObject"))
+        layout = core.resolve(asm, self.layout_path)
         files = {d.FileName: d for d in App.listDocuments().values()}
         bodies = [files[file].getObject(name) for _, file, name in names]
         self.check_bars(layout, bodies)
         layout.setDatum("Crank", App.Units.Quantity("33 mm"))
-        self.doc.recompute()
+        commands.recompute(layout)
         settle(300)
         self.check_bars(layout, bodies)
 

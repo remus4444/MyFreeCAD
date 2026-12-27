@@ -5,7 +5,7 @@ button to get out again, like SolidWorks' confirmation corner."""
 import FreeCADGui as Gui
 from PySide import QtCore, QtGui, QtWidgets
 
-from . import create, session
+from . import core, session
 
 MARGIN = 10
 
@@ -40,6 +40,8 @@ class Corner(QtWidgets.QFrame):
         now, sketch = session.current, session.edited_sketch()
         owner = now.body if now else sketch[2].getParentGeoFeatureGroup()
         name = f"{sketch[2].Label} in {owner.Label}" if sketch else owner.Label
+        if now and core.is_layout_part(owner):
+            name = f"{owner.Label} in {now.asm.Label}"
         if self.shown == (name, bool(sketch)):
             return
         self.shown = name, bool(sketch)
@@ -81,7 +83,7 @@ def _view():
     if session.current:
         return session.current.view
     sketch = session.edited_sketch()
-    if sketch and create.is_layout(sketch[2]):
+    if sketch and core.is_layout(sketch[2]):
         return Gui.getDocument(sketch[2].Document.Name).activeView()
     return None
 
