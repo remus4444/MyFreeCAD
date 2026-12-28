@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import FreeCAD as App
+
+try:
+    import @MODULE@
+
+    @MODULE@.install()
+except Exception as err:
+    App.Console.PrintError("@NAME@: not active, %s\n" % err)

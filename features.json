@@ -1,0 +1,38 @@
+{
+  "InContextDesign": {
+    "summary": "Edit a part inside an assembly and link its sketches to other parts",
+    "tested_with": [
+      "26.3.0"
+    ],
+    "core_tests": [
+      "test_core",
+      "test_fourbar"
+    ],
+    "gui_tests": [
+      "test_gui",
+      "test_create",
+      "test_workflow"
+    ],
+    "gui_shards": 15,
+    "needs_window": true,
+    "replaces": [
+      "FreeCadDesignWithContext"
+    ],
+    "retire_when": "FreeCAD can edit a part in the assembly and link sketches to other parts. Check the release notes; no test can tell."
+  },
+  "ParallelJointFix": {
+    "summary": "Joints solve from any angle; overlapping mates are told from real conflicts",
+    "tested_with": [
+      "26.3.0"
+    ],
+    "core_tests": [
+      "test_joints"
+    ],
+    "gui_tests": [
+      "test_joint_panel"
+    ],
+    "gui_shards": 1,
+    "replaces": [],
+    "retire_when": "`./myfreecad check` says all its bugs are fixed in FreeCAD."
+  }
+}

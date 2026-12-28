@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>ParallelJointFix</name>
+  <description>Makes assembly joints solve from any start angle and tells overlapping mates from real conflicts.</description>
+  <version>1.0.0</version>
+  <date>2026-12-27</date>
+  <license file="../../LICENSE">GPL-3.0-or-later</license>
+  <content>
+    <workbench>
+      <name>ParallelJointFix</name>
+      <subdirectory>./</subdirectory>
+      <freecadmin>26.3.0</freecadmin>
+    </workbench>
+  </content>
+</package>

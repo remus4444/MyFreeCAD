@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""My features on top of official FreeCAD. Run ./myfreecad --help."""
+import argparse
+import json
+import os
+import plistlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+ROOT = Path(__file__).resolve().parent
+MODS = ROOT / "mods"
+REGISTRY = ROOT / "features.json"
+RUNNER = ROOT / "tools" / "runner.py"
+DEFAULT_APP = Path("/Applications/FreeCAD.app")
+SUPPORT = Path.home() / "Library" / "Application Support" / "FreeCAD"
+JOBS = 5  # FreeCAD copies at once
+STUCK = 90  # seconds without starting the next test
+
+
+def load():
+    return json.loads(REGISTRY.read_text())
+
+
+def save(features):
+    REGISTRY.write_text(json.dumps(features, indent=2, ensure_ascii=False) + "\n")
+
+
+def active(features):
+    return {k: v for k, v in features.items() if "retired" not in v}
+
+
+def version_of(app):
+    try:
+        with open(app / "Contents" / "Info.plist", "rb") as f:
+            return plistlib.load(f)["CFBundleShortVersionString"]
+    except (OSError, KeyError):
+        sys.exit("No FreeCAD at %s" % app)
+
+
+def data_dir(version):
+    """FreeCAD keeps addons per version, for example FreeCAD/v26-3."""
+    match = re.match(r"(\d+)\.(\d+)", version)
+    if not match:
+        sys.exit("Don't understand the version %r" % version)
+    return SUPPORT / ("v%s-%s" % match.groups())
+
+
+def is_running(app):
+    listing = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+    return any(line.startswith(str(app / "Contents")) for line in listing.splitlines())
+
+
+def require_closed(app):
+    """An open FreeCAD still loads addon files, so don't move them under it."""
+    if is_running(app):
+        sys.exit("FreeCAD is open. Save your work, quit FreeCAD, then run this again.")
+
+
+def pick(features, names):
+    chosen = active(features)
+    for name in names:
+        if name not in chosen:
+            sys.exit("No active feature %r. There are: %s" % (name, ", ".join(chosen)))
+    return {k: v for k, v in chosen.items() if not names or k in names}
+
+
+# --- running FreeCAD in a throwaway profile ------------------------------------------
+
+
+def run_freecad(app, mode, job, addons, window=False):
+    """Run tools/runner.py inside FreeCAD. Never touches the real settings."""
+    with tempfile.TemporaryDirectory(prefix="myfreecad-", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        (tmp / "home" / "Mod").mkdir(parents=True)
+        for name in addons:
+            (tmp / "home" / "Mod" / name).symlink_to(MODS / name)
+        result, log, now = tmp / "result.json", tmp / "log.txt", tmp / "now.txt"
+        extra = {
+            "FREECAD_USER_HOME": str(tmp / "home"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "MYFREECAD_JOB": json.dumps(dict(job, result=str(result), now=str(now))),
+        }
+        if mode == "gui" and window:
+            # `open -g` gives a real window that stays behind the others.
+            command = ["open", "-g", "-n", "-W", "-a", str(app)]
+            command += ["--stdout", str(log), "--stderr", str(log)]
+            for key, value in extra.items():
+                command += ["--env", "%s=%s" % (key, value)]
+            command += ["--args", str(RUNNER)]
+        else:
+            binary = "freecad" if mode == "gui" else "freecadcmd"
+            command = [str(app / "Contents/Resources/bin" / binary), str(RUNNER)]
+            if mode == "gui":
+                extra["QT_QPA_PLATFORM"] = "offscreen"
+        with open(log, "a") as out:
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                env=dict(os.environ, **extra), cwd=tmp)
+            started = time.time()
+            while process.poll() is None:
+                time.sleep(0.2)
+                moved = now.stat().st_mtime if now.exists() else started
+                if time.time() - moved > STUCK:
+                    break
+        if result.exists():
+            return json.loads(result.read_text())
+        stuck = process.poll() is None
+        pid, _, test = (now.read_text() if now.exists() else "").partition(" ")
+        if stuck:
+            if pid:
+                os.kill(int(pid), signal.SIGKILL)  # only the copy started above
+            process.kill()
+            process.wait()
+            reason = "got stuck for %d s" % STUCK
+        else:
+            reason = "crashed" if pid else "did not start the tests"
+        tail = "\n".join(log.read_text(errors="replace").splitlines()[-15:])
+        return {"error": "%s\nFreeCAD %s%s" % (tail, reason, " in " + test if test else "")}
+
+
+def run_tests(app, features, everything):
+    """Every feature is tested with all active features installed."""
+    jobs = []
+    for name, feature in features.items():
+        base = {"paths": [str(MODS / name / "tests"), str(MODS / name)]}
+        if feature["core_tests"]:
+            jobs.append((name, "core", dict(base, tests=feature["core_tests"], shard=[1, 1])))
+        shards = feature["gui_shards"] if feature["gui_tests"] else 0
+        for i in range(shards):
+            jobs.append((name, "gui", dict(base, tests=feature["gui_tests"], shard=[i + 1, shards])))
+
+    def work(item):
+        name, mode, job = item
+        part = "%s %s tests %d/%d" % (name, mode, *job["shard"])
+        window = features[name].get("needs_window", False)
+        began = time.time()
+        outcome = run_freecad(app, mode, job, everything, window)
+        bad = 1 if "error" in outcome else len(outcome["bad"])
+        print("  %s: %s, %d s" % (part, "%d failed" % bad if bad else "ok", time.time() - began))
+        return name, mode, outcome
+
+    totals = {name: {"ran": 0, "skipped": 0, "bad": []} for name in features}
+    with ThreadPoolExecutor(JOBS) as pool:
+        for name, mode, outcome in pool.map(work, jobs):
+            total = totals[name]
+            if "error" in outcome:
+                total["bad"].append(("%s tests" % mode, outcome["error"]))
+                continue
+            total["ran"] += outcome["ran"]
+            total["skipped"] += outcome["skipped"]
+            total["bad"] += [tuple(b) for b in outcome["bad"]]
+    return totals
+
+
+def report(totals, verbose):
+    for name, total in totals.items():
+        good = not total["bad"] and total["ran"]
+        extra = ", %d skipped" % total["skipped"] if total["skipped"] else ""
+        print("  %s %-20s %d tests%s" % ("PASS" if good else "FAIL", name, total["ran"], extra))
+        for test, trace in total["bad"]:
+            lines = [line for line in trace.strip().splitlines() if line.strip()]
+            print("       - %s: %s" % (test, lines[-1] if lines else ""))
+            if verbose:
+                print("\n".join("           " + line for line in lines))
+    return all(not t["bad"] and t["ran"] for t in totals.values())
+
+
+# --- commands ------------------------------------------------------------------------
+
+
+def status(args):
+    features, version = load(), version_of(args.app)
+    mod = data_dir(version) / "Mod"
+    print("FreeCAD %s at %s\n" % (version, args.app))
+    for name, feature in features.items():
+        if "retired" in feature:
+            state = "retired (%s)" % feature["retired"]
+        elif (mod / name).is_symlink() and (mod / name).resolve() == (MODS / name).resolve():
+            state = "installed"
+        else:
+            state = "NOT installed"
+        tested = "tested" if version in feature["tested_with"] else "NOT tested"
+        print("%s: %s, %s with %s" % (name, state, tested, version))
+        print("  %s" % feature["summary"])
+        print("  Retire when: %s" % feature["retire_when"])
+
+
+def install(args):
+    require_closed(args.app)
+    features, version = load(), version_of(args.app)
+    home = data_dir(version)
+    if not home.is_dir():
+        sys.exit("Start FreeCAD %s once first, so it creates %s" % (version, home))
+    mod = home / "Mod"
+    mod.mkdir(exist_ok=True)
+    for name, feature in pick(features, args.names).items():
+        if version not in feature["tested_with"]:
+            print("Note: %s is not tested with %s yet. Run ./myfreecad check" % (name, version))
+        for old in [name] + feature["replaces"]:
+            place = mod / old
+            if place.is_symlink():
+                if old == name and place.resolve() == (MODS / name).resolve():
+                    continue
+                print("Removed the old link %s -> %s" % (old, os.readlink(place)))
+                place.unlink()
+            elif place.exists():
+                kept = home / "ModBackup" / ("%s-%s" % (old, time.strftime("%Y%m%d-%H%M%S")))
+                kept.parent.mkdir(exist_ok=True)
+                shutil.move(str(place), str(kept))
+                print("Moved the old copy of %s to %s" % (old, kept))
+        if not (mod / name).is_symlink():
+            (mod / name).symlink_to(MODS / name)
+        print("Installed %s" % name)
+
+
+def unlink(name, version):
+    place = data_dir(version) / "Mod" / name
+    if place.is_symlink():
+        place.unlink()
+        print("Uninstalled %s from FreeCAD %s" % (name, version))
+
+
+def uninstall(args):
+    require_closed(args.app)
+    features = load()
+    for name in args.names or features:
+        if name not in features:
+            sys.exit("No feature %r" % name)
+        unlink(name, version_of(args.app))
+
+
+def test(args):
+    features = load()
+    print("Testing with FreeCAD %s" % version_of(args.app))
+    chosen = pick(features, args.names)
+    if args.only:
+        if len(chosen) != 1:
+            sys.exit("Name one feature together with --only")
+        for feature in chosen.values():
+            is_core = args.only.split(".")[0] in feature["core_tests"]
+            feature["core_tests"] = [args.only] if is_core else []
+            feature["gui_tests"], feature["gui_shards"] = [] if is_core else [args.only], 1
+    if args.alone:
+        totals = {}
+        for name in chosen:
+            totals.update(run_tests(args.app, {name: chosen[name]}, [name]))
+    else:
+        totals = run_tests(args.app, chosen, active(features))
+    sys.exit(0 if report(totals, args.verbose) else 1)
+
+
+def check(args):
+    """Is this FreeCAD safe to move to, and what can I drop?"""
+    features, version = load(), version_of(args.app)
+    print("FreeCAD %s\n\nBugs my features work around, in FreeCAD without any addon:" % version)
+    failed_probe = False
+    for name in active(features):
+        folder = MODS / name / "tests"
+        if not (folder / "probes.py").exists():
+            print("  %s: can't be tested. Retire when: %s" % (name, features[name]["retire_when"]))
+            continue
+        job = {"paths": [str(folder)], "probes": True}
+        outcome = run_freecad(args.app, "gui", job, [])
+        if "error" in outcome:
+            print("  %s: could not check. %s" % (name, outcome["error"]))
+            failed_probe = True
+            continue
+        for part, (title, present) in outcome["probes"].items():
+            if present is True:
+                text = "still there, keep my fix"
+            elif present is False:
+                text = "FIXED in FreeCAD: remove %r from PARTS in mods/%s/InitGui.py" % (part, name)
+            else:
+                text, failed_probe = "could not check: %s" % present, True
+            print("  %s: %s" % (title, text))
+    print("\nMy features with this version:")
+    totals = run_tests(args.app, active(features), active(features))
+    good = report(totals, args.verbose)
+    if good:
+        for name in totals:
+            if version not in features[name]["tested_with"]:
+                features[name]["tested_with"].append(version)
+        save(features)
+        print("\nEverything works with FreeCAD %s. Noted in features.json." % version)
+    else:
+        print("\nDon't move to FreeCAD %s yet. Fix the failures above first." % version)
+    sys.exit(0 if good and not failed_probe else 1)
+
+
+def retire(args):
+    require_closed(args.app)
+    features = load()
+    if args.name not in active(features):
+        sys.exit("No active feature %r" % args.name)
+    features[args.name]["retired"] = "%s: %s" % (time.strftime("%Y-%m-%d"), args.reason)
+    save(features)
+    unlink(args.name, version_of(args.app))
+    print("Retired %s. Its code stays in mods/%s until you delete it." % (args.name, args.name))
+
+
+def new(args):
+    if not re.fullmatch(r"[A-Z][A-Za-z0-9]+", args.name):
+        sys.exit("Use a name like FasterExport: letters and digits, starting with a capital")
+    features, folder = load(), MODS / args.name
+    if args.name in features or folder.exists():
+        sys.exit("%s already exists" % args.name)
+    module = re.sub(r"(?<!^)(?=[A-Z])", "_", args.name).lower()
+    for path in sorted((ROOT / "tools" / "template").rglob("*.txt")):
+        summary = args.summary
+        if path.name.endswith(".xml.txt"):
+            summary = escape(summary)
+        elif path.name.endswith(".py.txt"):
+            summary = summary.replace("\\", "/").replace('"', "'")
+        text = path.read_text().replace("@NAME@", args.name).replace("@MODULE@", module)
+        text = text.replace("@SUMMARY@", summary).replace("@DATE@", time.strftime("%Y-%m-%d"))
+        relative = str(path.relative_to(ROOT / "tools" / "template"))[: -len(".txt")]
+        target = folder / relative.replace("MODULE", module)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+    features[args.name] = {
+        "summary": args.summary,
+        "tested_with": [],
+        "core_tests": ["test_" + module],
+        "gui_tests": [],
+        "gui_shards": 1,
+        "replaces": [],
+        "retire_when": "FreeCAD does this itself.",
+    }
+    save(features)
+    print("Made mods/%s. Write it in %s.py, then ./myfreecad install %s" % (args.name, module, args.name))
+
+
+def latest(args):
+    url = "https://api.github.com/repos/FreeCAD/FreeCAD/releases/latest"
+    got = subprocess.run(["curl", "-sfm", "20", url], capture_output=True, text=True)
+    if got.returncode:
+        sys.exit("Could not reach GitHub")
+    release = json.loads(got.stdout)
+    print("Installed: %s" % version_of(args.app))
+    print("Latest:    %s, %s" % (release["tag_name"], release["published_at"][:10]))
+    print("           %s" % release["html_url"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path, default=DEFAULT_APP, help="another FreeCAD.app to use")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def command(function, help_text, names=False):
+        sub = commands.add_parser(function.__name__, help=help_text)
+        sub.add_argument("--app", type=Path, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        sub.set_defaults(function=function)
+        if names:
+            sub.add_argument("names", nargs="*", metavar="feature", help="default: all")
+        return sub
+
+    command(status, "what is installed and tested")
+    command(install, "link my features into FreeCAD", names=True)
+    command(uninstall, "take them out again", names=True)
+    sub = command(test, "run the tests", names=True)
+    sub.add_argument("--alone", action="store_true", help="without my other features, to find a clash")
+    sub.add_argument("--only", help="one test, such as test_gui.OneFile.test_grid")
+    sub.add_argument("-v", "--verbose", action="store_true", help="full errors")
+    sub = command(check, "test a FreeCAD version and see which bugs it fixed")
+    sub.add_argument("-v", "--verbose", action="store_true", help="full errors")
+    sub = command(retire, "drop a feature that FreeCAD now has")
+    sub.add_argument("name")
+    sub.add_argument("reason", help='for example "built into FreeCAD 27.1"')
+    sub = command(new, "start a new feature")
+    sub.add_argument("name")
+    sub.add_argument("summary")
+    command(latest, "look up the newest FreeCAD release")
+    args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
+    args.app = args.app.expanduser().absolute()
+    args.function(args)
+
+
+if __name__ == "__main__":
+    main()

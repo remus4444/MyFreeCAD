@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>@NAME@</name>
+  <description>@SUMMARY@</description>
+  <version>0.1.0</version>
+  <date>@DATE@</date>
+  <license file="../../LICENSE">GPL-3.0-or-later</license>
+  <content>
+    <workbench>
+      <name>@NAME@</name>
+      <subdirectory>./</subdirectory>
+    </workbench>
+  </content>
+</package>

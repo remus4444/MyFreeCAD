@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import unittest
+
+import @MODULE@
+
+
+class Basics(unittest.TestCase):
+    def test_installs(self):
+        @MODULE@.install()

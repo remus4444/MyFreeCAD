@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""@SUMMARY@"""
+
+
+def install():
+    """Called once when FreeCAD starts. Raise an error if this FreeCAD lacks something."""
