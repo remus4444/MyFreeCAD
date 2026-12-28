@@ -18,7 +18,7 @@
     "replaces": [
       "FreeCadDesignWithContext"
     ],
-    "retire_when": "FreeCAD can edit a part in the assembly and link sketches to other parts. Check the release notes; no test can tell."
+    "retire_when": "FreeCAD can edit a part in the assembly and link sketches to other parts. Check the release notes; no test can tell. Keep its crashguard.py: other features rely on it."
   },
   "ParallelJointFix": {
     "summary": "Joints solve from any angle; overlapping mates are told from real conflicts",

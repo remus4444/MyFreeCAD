@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 ROOT = Path(__file__).resolve().parent
 MODS = ROOT / "mods"
 REGISTRY = ROOT / "features.json"
+TARGET = ROOT / "FREECAD_VERSION"  # the FreeCAD that this branch is for
 RUNNER = ROOT / "tools" / "runner.py"
 DEFAULT_APP = Path("/Applications/FreeCAD.app")
 SUPPORT = Path.home() / "Library" / "Application Support" / "FreeCAD"
@@ -63,6 +64,37 @@ def require_closed(app):
     """An open FreeCAD still loads addon files, so don't move them under it."""
     if is_running(app):
         sys.exit("FreeCAD is open. Save your work, quit FreeCAD, then run this again.")
+
+
+def target_version():
+    return TARGET.read_text().strip()
+
+
+def as_numbers(version):
+    return [int(n) for n in re.findall(r"\d+", version)]
+
+
+def archive_name(version):
+    return "freecad-" + version
+
+
+def require_target(version):
+    """Nothing may be adapted to another FreeCAD before the current state is archived."""
+    target = target_version()
+    if version == target:
+        return
+    if as_numbers(version) < as_numbers(target):
+        sys.exit("This branch is for FreeCAD %s. For %s, use the branch %s in a worktree."
+                 % (target, version, archive_name(version)))
+    sys.exit("This branch is for FreeCAD %s, not %s. Archive it first: ./myfreecad adopt"
+             " (with the same --app)" % (target, version))
+
+
+def git(*args, check=True):
+    done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    if check and done.returncode:
+        sys.exit("git %s failed: %s" % (" ".join(args), done.stderr.strip()))
+    return done.stdout.strip()
 
 
 def pick(features, names):
@@ -180,7 +212,8 @@ def report(totals, verbose):
 def status(args):
     features, version = load(), version_of(args.app)
     mod = data_dir(version) / "Mod"
-    print("FreeCAD %s at %s\n" % (version, args.app))
+    print("FreeCAD %s at %s" % (version, args.app))
+    print("This branch is for FreeCAD %s\n" % target_version())
     for name, feature in features.items():
         if "retired" in feature:
             state = "retired (%s)" % feature["retired"]
@@ -197,6 +230,7 @@ def status(args):
 def install(args):
     require_closed(args.app)
     features, version = load(), version_of(args.app)
+    require_target(version)
     home = data_dir(version)
     if not home.is_dir():
         sys.exit("Start FreeCAD %s once first, so it creates %s" % (version, home))
@@ -239,6 +273,7 @@ def uninstall(args):
 
 
 def test(args):
+    require_target(version_of(args.app))
     features = load()
     print("Testing with FreeCAD %s" % version_of(args.app))
     chosen = pick(features, args.names)
@@ -285,7 +320,10 @@ def check(args):
     print("\nMy features with this version:")
     totals = run_tests(args.app, active(features), active(features))
     good = report(totals, args.verbose)
-    if good:
+    if version != target_version():
+        print("\nNot recorded: this branch is for FreeCAD %s." % target_version())
+        print("To move to %s, run ./myfreecad adopt before changing anything." % version)
+    elif good:
         for name in totals:
             if version not in features[name]["tested_with"]:
                 features[name]["tested_with"].append(version)
@@ -294,6 +332,46 @@ def check(args):
     else:
         print("\nDon't move to FreeCAD %s yet. Fix the failures above first." % version)
     sys.exit(0 if good and not failed_probe else 1)
+
+
+def adopt(args):
+    """Archive main as the branch for the FreeCAD it supports, then aim at a newer one."""
+    old, version = target_version(), version_of(args.app)
+    if version == old:
+        sys.exit("This branch is already for FreeCAD %s" % version)
+    if as_numbers(version) < as_numbers(old):
+        require_target(version)
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.-]*", version):
+        sys.exit("Can't use the version %r in a branch name" % version)
+    # The archive must be the old version's last state, without work for the new one.
+    loose = git("status", "--porcelain", "--untracked-files=no")
+    loose += "\n" + git("ls-files", "--others", "--exclude-standard", "--", "mods", "tools")
+    if loose.strip():
+        sys.exit("Uncommitted work. Settle it first, so the archive is complete:\n" + loose.strip())
+    git("fetch", "origin")
+    tip = git("rev-parse", "refs/heads/main")
+    if git("rev-parse", "HEAD") != tip:
+        sys.exit("Start from main: this checkout has a different commit")
+    if git("rev-list", "main..origin/main"):
+        sys.exit("main is behind origin/main. Update it first")
+    name = archive_name(old)
+    ref = "refs/heads/" + name
+    here = git("rev-parse", "--verify", "--quiet", ref, check=False)
+    there = git("ls-remote", "origin", ref).split("\t")[0]
+    for found in (here, there):
+        if found and found != tip:
+            sys.exit("%s already exists at %s, and archives never change" % (name, found[:7]))
+    if not here:
+        git("branch", "--no-track", name, tip)
+    if not there:
+        git("push", "origin", "%s:%s" % (ref, ref))
+    TARGET.write_text(version + "\n")
+    features = load()
+    for feature in active(features).values():
+        feature["tested_with"] = []
+    save(features)
+    print("Archived %s as the branch %s, here and on origin." % (tip[:7], name))
+    print("This checkout is now for FreeCAD %s. Commit that with the changes it needs." % version)
 
 
 def retire(args):
@@ -348,6 +426,7 @@ def latest(args):
     print("Installed: %s" % version_of(args.app))
     print("Latest:    %s, %s" % (release["tag_name"], release["published_at"][:10]))
     print("           %s" % release["html_url"])
+    print("main is for: %s" % target_version())
 
 
 def main():
@@ -372,6 +451,7 @@ def main():
     sub.add_argument("-v", "--verbose", action="store_true", help="full errors")
     sub = command(check, "test a FreeCAD version and see which bugs it fixed")
     sub.add_argument("-v", "--verbose", action="store_true", help="full errors")
+    command(adopt, "archive this version as a branch and move on to a newer FreeCAD")
     sub = command(retire, "drop a feature that FreeCAD now has")
     sub.add_argument("name")
     sub.add_argument("reason", help='for example "built into FreeCAD 27.1"')
