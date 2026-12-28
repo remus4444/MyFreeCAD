@@ -8,12 +8,13 @@ Needs FreeCAD 26.3. Tested on macOS only.
 
 ## Install
 
-1. In FreeCAD, open **Edit → Preferences → Addon Manager** and add this under custom repositories:
-   `https://github.com/remus4444/FreeCadDesignWithContext`, branch `main`
-2. Open **Tools → Addon Manager**, search for **In-Context Design** and press **Install**.
-3. Restart FreeCAD.
+This addon is part of [MyFreeCAD](https://github.com/remus4444/MyFreeCAD). Quit FreeCAD, then run this in the MyFreeCAD folder:
 
-Or by hand: run `App.getUserAppDataDir()` in FreeCAD's Python console, open the `Mod` folder there (make it if it is missing), put this repository in it, and restart FreeCAD.
+```bash
+./myfreecad install InContextDesign
+```
+
+It links this folder into FreeCAD, so the MyFreeCAD folder has to stay where it is.
 
 The **In-Context** toolbar shows up in Part Design, Sketcher and Assembly.
 
@@ -75,11 +76,13 @@ You can link to a sketch in the assembly too. Press **Layout Sketch** and draw t
 
 ## Tests
 
+In the MyFreeCAD folder:
+
 ```bash
-freecadcmd tests/run_core.py
+./myfreecad test InContextDesign
 ```
 
-`tests/run_gui.py` runs inside FreeCAD with its window open. `tests/build_examples.py` makes the example files.
+`tests/build_examples.py` makes the example files.
 
 ## License
 

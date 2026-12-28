@@ -6,8 +6,8 @@
   <date>2026-12-27</date>
   <maintainer email="remus4444@users.noreply.github.com">remus4444</maintainer>
   <license file="LICENSE">GPL-3.0-or-later</license>
-  <url type="repository" branch="main">https://github.com/remus4444/FreeCadDesignWithContext</url>
-  <url type="readme">https://github.com/remus4444/FreeCadDesignWithContext/blob/main/README.md</url>
+  <url type="repository" branch="main">https://github.com/remus4444/MyFreeCAD</url>
+  <url type="readme">https://github.com/remus4444/MyFreeCAD/blob/main/mods/InContextDesign/README.md</url>
   <icon>freecad_incontext/resources/icons/edit.svg</icon>
   <content>
     <workbench>
